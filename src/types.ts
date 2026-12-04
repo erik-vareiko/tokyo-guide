@@ -22,14 +22,14 @@ export interface Place {
   d0?: string;
   d1?: string;
   dishes?: Dish[];
-  /** Typical spend per person: 1 ≤ ¥1,500, 2 ≤ ¥3,000, 3 more. */
-  pl?: 1 | 2 | 3;
+  /** Typical spend per person: 1 ≤ ¥1,500, 2 ≤ ¥3,000, 3 ≤ ¥6,000, 4 ≤ ¥10,000. */
+  pl?: 1 | 2 | 3 | 4;
   /** cash = cash only, card = cards ok, ic = Suica/PayPay but no cards, nocash = cashless only. */
   pay?: 'cash' | 'card' | 'ic' | 'nocash';
 }
 
-export type Dish = 'ramen' | 'tsukemen' | 'sushi' | 'seafood' | 'yakitori' | 'izakaya' | 'tonkatsu' | 'meat' | 'gyoza'
-  | 'unagi' | 'tempura' | 'monja' | 'chanko' | 'street' | 'sweets' | 'coffee';
+export type Dish = 'ramen' | 'tsukemen' | 'soba' | 'sushi' | 'seafood' | 'wagyu' | 'meat' | 'sukiyaki' | 'yakitori' | 'izakaya'
+  | 'tonkatsu' | 'tempura' | 'unagi' | 'kaiseki' | 'gyoza' | 'monja' | 'okonomiyaki' | 'chanko' | 'curry' | 'street' | 'sweets' | 'coffee';
 
 /** Private data that only travels inside the invite link fragment, never in the repo. */
 export interface Home {

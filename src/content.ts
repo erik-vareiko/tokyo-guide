@@ -28,7 +28,7 @@ export const POI_ORDER: PoiKind[] = ['toilets', 'bins', 'smoking', 'konbini', 'e
 
 export const TYPES: Record<string, string> = {
   ramen: 'рамен', sushi: 'суши', izakaya: 'идзакая', yakitori: 'якитори', monja: 'монджа', chanko: 'тянко-набэ',
-  tonkatsu: 'тонкацу', wagyu: 'мясо', tempura: 'темпура', market: 'рынок', sweets: 'сладости', cafe: 'кафе', other: 'еда',
+  tonkatsu: 'тонкацу', wagyu: 'вагю', meat: 'мясо', sukiyaki: 'сукияки', soba: 'соба', kaiseki: 'японская кухня', unagi: 'угорь', tempura: 'темпура', market: 'рынок', sweets: 'сладости', cafe: 'кафе', other: 'еда',
   clothes: 'одежда', vintage: 'секонд и винтаж', department: 'торговый центр', discount: 'дискаунтер', souvenirs: 'сувениры',
   anime: 'аниме', games: 'игры', bar: 'бар', alley: 'бар-аллея', club: 'клуб', karaoke: 'караоке', craftbeer: 'крафт-пиво',
   themed: 'тематический бар', sight: 'достопримечательность', view: 'смотровая', museum: 'музей', onsen: 'баня',
@@ -85,10 +85,13 @@ export const SPLIT: [string, Cat, number][] = [
 ];
 
 export const DISHES: Record<Dish, string> = {
-  ramen: 'Рамен', tsukemen: 'Цукэмэн', sushi: 'Суши', seafood: 'Морепродукты', yakitori: 'Якитори', izakaya: 'Идзакая',
-  tonkatsu: 'Тонкацу', meat: 'Мясо', gyoza: 'Гёдза', unagi: 'Угорь', tempura: 'Темпура', monja: 'Монджа',
-  chanko: 'Тянко-набэ', street: 'Уличная еда', sweets: 'Сладости', coffee: 'Кофе и завтрак',
+  ramen: 'Рамен', tsukemen: 'Цукэмэн', soba: 'Соба и удон', sushi: 'Суши', seafood: 'Морепродукты', wagyu: 'Вагю',
+  meat: 'Якинику и мясо', sukiyaki: 'Сукияки и сябу-сябу', yakitori: 'Якитори', izakaya: 'Идзакая', tonkatsu: 'Тонкацу',
+  tempura: 'Темпура', unagi: 'Угорь', kaiseki: 'Кайсэки и васёку', gyoza: 'Гёдза', monja: 'Монджа', okonomiyaki: 'Окономияки',
+  chanko: 'Тянко-набэ', curry: 'Карри', street: 'Уличная еда', sweets: 'Сладости', coffee: 'Кофе и завтрак',
 };
 
 export const PAY_LABEL = { cash: 'Только наличные', card: 'Можно картой', ic: 'Suica / PayPay, без карт', nocash: 'Только безнал' } as const;
-export const PRICE_LABEL = { 1: 'до ¥1,500', 2: '¥1,500–3,000', 3: 'от ¥3,000' } as const;
+export const PRICE_LABEL = { 1: 'до ¥1,500', 2: '¥1,500–3,000', 3: '¥3,000–6,000', 4: '¥6,000–10,000' } as const;
+/** Upper bounds offered as filter chips. */
+export const PRICE_CHIPS: [number, string][] = [[1, 'до ¥1,500'], [2, 'до ¥3,000'], [3, 'до ¥6,000']];

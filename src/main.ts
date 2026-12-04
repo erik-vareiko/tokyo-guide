@@ -1,6 +1,6 @@
 import './style.css';
 import placesJson from './data/places.json';
-import { CATS, CLOSED, DAYS, DISHES, PAY_LABEL, PLAN, POI, POI_ORDER, PRICE_LABEL, RATE, SPLIT, TRIP_DAYS, TRIP_START, TYPES } from './content';
+import { CATS, CLOSED, DAYS, DISHES, PAY_LABEL, PLAN, POI, POI_ORDER, PRICE_CHIPS, PRICE_LABEL, RATE, SPLIT, TRIP_DAYS, TRIP_START, TYPES } from './content';
 import { status, tokyoNow } from './hours';
 import { PHRASES, PICKS, type Phrase } from './phrases';
 import { forgetHome, loadHome } from './home';
@@ -74,10 +74,14 @@ function catChips(): string {
     .map((c) => `<button class="chip" data-cat="${c}" aria-pressed="${F.cats.has(c)}" style="--c:${CATS[c].color}"><i></i>${esc(CATS[c].label)}</button>`)
     .join('');
 }
+// Only dishes that some place actually serves, in the DISHES order.
+const usedDishes = (Object.keys(DISHES) as Dish[]).filter((d) => places.some((p) => p.dishes?.includes(d)));
+type ChipFn = (attr: string, on: boolean, label: string) => string;
+const dishChips = (chip: ChipFn) => usedDishes.map((d) => chip(`data-dish="${d}"`, F.dishes.has(d), DISHES[d])).join('');
+const priceChips = (chip: ChipFn) => PRICE_CHIPS.map(([v, l]) => chip(`data-price="${v}"`, F.price === v, l)).join('');
 function subChips(): string {
   const chip = (attr: string, on: boolean, label: string) => `<button class="chip" ${attr} aria-pressed="${on}">${esc(label)}</button>`;
-  return (Object.keys(DISHES) as Dish[]).map((d) => chip(`data-dish="${d}"`, F.dishes.has(d), DISHES[d])).join('') +
-    '<span class="sep"></span>' + chip('data-price="1"', F.price === 1, 'до ¥1,500') + chip('data-price="2"', F.price === 2, 'до ¥3,000') +
+  return dishChips(chip) + '<span class="sep"></span>' + priceChips(chip) +
     chip('data-nocash', F.noCash, 'Можно без наличных');
 }
 function syncFilters(): void {
@@ -107,8 +111,8 @@ function renderFilterSheet(): void {
     <div class="sk"><span>Фильтры · ${count} ${plural(count, 'место', 'места', 'мест')}</span><button class="x" aria-label="Закрыть">×</button></div>
     <h4>Показать</h4><div class="chips">${chip('data-open', F.open, 'Открыто сейчас')}${chip('data-fav', F.fav, `★ Мои${favs.size ? ' ' + favs.size : ''}`)}</div>
     <h4>Категории</h4><div class="chips">${catChips()}</div>
-    ${food ? `<h4>Блюда</h4><div class="chips">${(Object.keys(DISHES) as Dish[]).map((d) => chip(`data-dish="${d}"`, F.dishes.has(d), DISHES[d])).join('')}</div>
-    <h4>Цена и оплата</h4><div class="chips">${chip('data-price="1"', F.price === 1, 'до ¥1,500')}${chip('data-price="2"', F.price === 2, 'до ¥3,000')}${chip('data-nocash', F.noCash, 'Можно без наличных')}</div>`
+    ${food ? `<h4>Блюда</h4><div class="chips">${dishChips(chip)}</div>
+    <h4>Цена на человека и оплата</h4><div class="chips">${priceChips(chip)}${chip('data-nocash', F.noCash, 'Можно без наличных')}</div>`
     : '<p class="muted">Выберите «Еда», чтобы появились фильтры по блюдам, цене и оплате.</p>'}
     <div class="foot"><button class="btn" data-freset>Сбросить</button><button class="btn light" data-fdone>Показать ${count}</button></div></div>`;
   sheet.scrollTop = keep;
