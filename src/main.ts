@@ -83,17 +83,42 @@ function subChips(): string {
 function syncFilters(): void {
   const fav = `<button class="chip" data-fav aria-pressed="${F.fav}">★ Мои${favs.size ? ' ' + favs.size : ''}</button>`;
   const open = `<button class="chip" data-open aria-pressed="${F.open}">Открыто сейчас</button>`;
-  $('mchips').innerHTML = fav + open + catChips();
   $('lchips').innerHTML = fav + open + catChips();
   const showSub = F.cats.has('food') || F.dishes.size > 0;
-  for (const id of ['msub', 'lsub']) {
-    $(id).hidden = !showSub;
-    if (showSub) $(id).innerHTML = subChips();
-  }
-  const filtered = F.cats.size || F.fav || F.q || F.open || F.dishes.size || F.price || F.noCash;
+  $('lsub').hidden = !showSub;
+  if (showSub) $('lsub').innerHTML = subChips();
+  const n = F.cats.size + F.dishes.size + +F.fav + +F.open + +!!F.price + +F.noCash;
+  $('fcount').hidden = !n;
+  $('fcount').textContent = String(n);
+  $('f-filter').classList.toggle('on', n > 0);
+  const filtered = n || F.q;
   tm.setVisible(filtered ? places.filter(match).map((p) => p.id) : null);
   renderList();
+  if (filtersOpen) renderFilterSheet();
 }
+// Map filters live in a bottom sheet: chips wrap instead of scrolling sideways over the map.
+let filtersOpen = false;
+function renderFilterSheet(): void {
+  const keep = sheet.scrollTop;
+  const count = places.filter(match).length;
+  const chip = (attr: string, on: boolean, label: string) => `<button class="chip" ${attr} aria-pressed="${on}">${esc(label)}</button>`;
+  const food = F.cats.has('food') || F.dishes.size > 0;
+  sheetBody.innerHTML = `<div class="fsheet">
+    <div class="sk"><span>Фильтры · ${count} ${plural(count, 'место', 'места', 'мест')}</span><button class="x" aria-label="Закрыть">×</button></div>
+    <h4>Показать</h4><div class="chips">${chip('data-open', F.open, 'Открыто сейчас')}${chip('data-fav', F.fav, `★ Мои${favs.size ? ' ' + favs.size : ''}`)}</div>
+    <h4>Категории</h4><div class="chips">${catChips()}</div>
+    ${food ? `<h4>Блюда</h4><div class="chips">${(Object.keys(DISHES) as Dish[]).map((d) => chip(`data-dish="${d}"`, F.dishes.has(d), DISHES[d])).join('')}</div>
+    <h4>Цена и оплата</h4><div class="chips">${chip('data-price="1"', F.price === 1, 'до ¥1,500')}${chip('data-price="2"', F.price === 2, 'до ¥3,000')}${chip('data-nocash', F.noCash, 'Можно без наличных')}</div>`
+    : '<p class="muted">Выберите «Еда», чтобы появились фильтры по блюдам, цене и оплате.</p>'}
+    <div class="foot"><button class="btn" data-freset>Сбросить</button><button class="btn light" data-fdone>Показать ${count}</button></div></div>`;
+  sheet.scrollTop = keep;
+}
+function openFilters(): void {
+  openSheet('', true);
+  filtersOpen = true;
+  renderFilterSheet();
+}
+$('f-filter').addEventListener('click', openFilters);
 function onChip(e: Event): void {
   const b = (e.target as HTMLElement).closest<HTMLElement>('.chip');
   if (!b) return;
@@ -110,19 +135,19 @@ function onChip(e: Event): void {
   if (!F.cats.has('food') && !F.dishes.size) { F.price = 0; F.noCash = false; }
   syncFilters();
 }
-$('mchips').addEventListener('click', onChip);
 $('lchips').addEventListener('click', onChip);
-$('msub').addEventListener('click', onChip);
 $('lsub').addEventListener('click', onChip);
 
 // ---------- sheet ----------
 function openSheet(html: string, full = false): void {
+  filtersOpen = false;
   sheetBody.innerHTML = html;
   sheet.classList.toggle('full', full);
   sheet.scrollTop = 0;
   sheet.classList.add('on');
 }
 function closeSheet(): void {
+  filtersOpen = false;
   sheet.classList.remove('on', 'full');
   if (sel !== null) {
     sel = null;
@@ -257,6 +282,20 @@ async function openNearList(kind: PoiKind): Promise<void> {
 let nearCache: PoiRow[] = [];
 sheetBody.addEventListener('click', (e) => {
   const t = e.target as HTMLElement;
+  if (t.closest('.fsheet')) {
+    if (t.closest('[data-fdone]')) {
+      closeSheet();
+      // Frame the results, ignoring far-away day trips unless they are all that is left.
+      const r = places.filter(match);
+      const city = r.filter((p) => km({ lat: 35.69, lng: 139.75 }, p) < 25);
+      if (r.length < places.length) tm.fitTo(city.length ? city : r);
+    }
+    else if (t.closest('[data-freset]')) {
+      F.cats.clear(); F.dishes.clear(); F.fav = false; F.open = false; F.price = 0; F.noCash = false;
+      syncFilters();
+    } else onChip(e);
+    return;
+  }
   const n = t.closest<HTMLElement>('[data-near]');
   if (n) { void openNearList(n.dataset.near as PoiKind); return; }
   const ni = t.closest<HTMLElement>('[data-ni]');
@@ -390,14 +429,14 @@ function startRoute(i: number): void {
   const rb = $('routebar');
   rb.innerHTML = `<div><b>${esc(DAYS[i])} · ${esc(PLAN[i][0])}</b><span>Нажмите на номер — откроется карточка</span></div><button class="btn sm" id="rb-x">Все места</button>`;
   rb.hidden = false;
-  $('mchips').hidden = true;
+  $('f-filter').hidden = true;
   $('rb-x').addEventListener('click', endRoute);
   requestAnimationFrame(() => tm.showRoute(planIds[i]));
 }
 function endRoute(): void {
   route = null;
   $('routebar').hidden = true;
-  $('mchips').hidden = false;
+  $('f-filter').hidden = false;
   tm.showRoute(null);
   closeSheet();
 }
@@ -505,17 +544,18 @@ $('show-close').addEventListener('click', () => { $('show').hidden = true; });
 
 // ---------- phrases ----------
 const fill = (s: string, v: string) => s.replace('{x}', v);
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const flat: Phrase[] = PHRASES.flatMap(([, list]) => list);
 $('phrases').innerHTML = PHRASES.map(([title, list]) => `<h2>${esc(title)}</h2><ul class="ph">${list.map((ph) => {
   const i = flat.indexOf(ph);
   const ex = ph.pick ? PICKS[ph.pick][0] : null;
-  return `<li><button data-ph="${i}"><b>${esc(ex ? fill(ph.ru, ex[0]) : ph.ru)}${ph.pick ? ' …' : ''}</b><span>${esc(ex ? fill(ph.ja, ex[1]) : ph.ja)}</span></button></li>`;
+  return `<li><button data-ph="${i}"><b>${esc(ex ? fill(ph.ru, ex[0]) : ph.ru)}${ph.pick ? ' …' : ''}</b><span>${esc(cap(ex ? fill(ph.ro, ex[2]) : ph.ro))}</span></button></li>`;
 }).join('')}</ul>`).join('');
 function showPhrase(i: number, pick = 0): void {
   const ph = flat[i];
   const opts = ph.pick ? PICKS[ph.pick] : null;
   const v = opts?.[pick];
-  showBig(`<div class="ja">${esc(v ? fill(ph.ja, v[1]) : ph.ja)}</div><p class="ro">${esc(v ? fill(ph.ro, v[2]) : ph.ro)}</p><p class="ru">${esc(v ? fill(ph.ru, v[0]) : ph.ru)}</p>
+  showBig(`<div class="roma">${esc(cap(v ? fill(ph.ro, v[2]) : ph.ro))}</div><p class="ru">${esc(v ? fill(ph.ru, v[0]) : ph.ru)}</p>
     ${opts ? `<div class="chips">${opts.map((o, k) => `<button class="chip" data-phi="${i}" data-pk="${k}" aria-pressed="${k === pick}">${esc(o[0])}</button>`).join('')}</div>` : ''}`);
 }
 $('phrases').addEventListener('click', (e) => {

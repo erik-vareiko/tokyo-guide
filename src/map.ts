@@ -264,6 +264,14 @@ export class TripMap {
     });
   }
 
+  /** Frame a set of places, leaving room for the bottom controls. */
+  fitTo(points: LatLng[]): void {
+    if (!points.length) return;
+    const b = new maplibregl.LngLatBounds();
+    points.forEach((p) => b.extend([p.lng, p.lat]));
+    this.map.fitBounds(b, { padding: { top: 60, bottom: 110, left: 40, right: 80 }, maxZoom: 15.5, duration: 700 });
+  }
+
   // ---------- home ----------
   setHome(home: Home | null): void {
     this.homeMarker?.remove();
