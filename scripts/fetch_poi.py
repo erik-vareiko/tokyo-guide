@@ -1,5 +1,7 @@
-"""Fetch toilets, bins, smoking areas and convenience stores for central Tokyo
-from OpenStreetMap (Overpass API) and write compact layers to public/poi/.
+"""Fetch toilets, bins, smoking areas, convenience stores and currency exchanges for
+central Tokyo from OpenStreetMap (Overpass API) and write compact layers to public/poi/.
+Curated exchange offices from scripts/exchange_extra.json are merged in (they win over
+OSM points within 60 m).
 
 Usage:
     uv run scripts/fetch_poi.py                 # query Overpass
@@ -7,6 +9,7 @@ Usage:
 """
 
 import json
+import math
 import pathlib
 import sys
 import urllib.parse
@@ -21,13 +24,16 @@ QUERY = f"""[out:json][timeout:180];
  nwr["amenity"="smoking_area"]({BBOX});
  nwr["smoking"~"designated|dedicated"]["amenity"!="restaurant"]({BBOX});
  nwr["shop"="convenience"]({BBOX});
+ nwr["amenity"="bureau_de_change"]({BBOX});
 );
 out center tags;"""
 ENDPOINTS = [
     "https://overpass-api.de/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
 ]
-OUT = pathlib.Path(__file__).resolve().parent.parent / "public" / "poi"
+ROOT = pathlib.Path(__file__).resolve().parent
+OUT = ROOT.parent / "public" / "poi"
+EXTRA = ROOT / "exchange_extra.json"
 
 
 def fetch() -> list[dict]:
@@ -56,7 +62,7 @@ def label(t: dict) -> str:
 
 def main() -> None:
     elements = json.load(open(sys.argv[1]))["elements"] if len(sys.argv) > 1 else fetch()
-    layers: dict[str, list] = {"toilets": [], "bins": [], "smoking": [], "konbini": []}
+    layers: dict[str, list] = {"toilets": [], "bins": [], "smoking": [], "konbini": [], "exchange": []}
     for e in elements:
         t, p = e.get("tags", {}), pos(e)
         if not p:
@@ -77,8 +83,15 @@ def main() -> None:
         elif a == "smoking_area" or t.get("smoking") in ("designated", "dedicated"):
             kind = "" if a == "smoking_area" else (a or t.get("shop") or "")
             layers["smoking"].append([*p, label(t), kind])
+        elif a == "bureau_de_change":
+            name = t.get("name:en") or t.get("brand:en") or t.get("name") or t.get("brand") or ""
+            layers["exchange"].append([*p, name, t.get("opening_hours", ""), ""])
         elif t.get("shop") == "convenience":
             layers["konbini"].append([*p, t.get("brand:en") or t.get("brand") or label(t)])
+    if EXTRA.exists():
+        extra = [[round(x["lng"], 5), round(x["lat"], 5), x["name"], x.get("hours", ""), x.get("note", "")] for x in json.loads(EXTRA.read_text())]
+        near = lambda a, b: math.hypot((a[0] - b[0]) * 90.4, (a[1] - b[1]) * 111.0) < 0.06  # km
+        layers["exchange"] = extra + [r for r in layers["exchange"] if not any(near(r, x) for x in extra)]
     OUT.mkdir(parents=True, exist_ok=True)
     for name, rows in layers.items():
         (OUT / f"{name}.json").write_text(json.dumps(rows, ensure_ascii=False, separators=(",", ":")))

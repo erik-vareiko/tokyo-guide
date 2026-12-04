@@ -20,7 +20,11 @@ export const POI: Record<PoiKind, { label: string; one: string; color: string; n
   bins: { label: 'Урны', one: 'Урна', color: '#3ccf9e', note: 'Урн на улицах Токио мало. Надёжнее всего — у конбини и рядом с автоматами с напитками (там бутылки и банки).' },
   smoking: { label: 'Курилки', one: 'Курилка', color: '#c7c7cc', note: 'Курить на улице в центре Токио нельзя почти везде — только в отмеченных зонах. Штраф до ¥2,000.' },
   konbini: { label: 'Конбини', one: 'Конбини', color: '#ffb020', note: 'Круглосуточные магазины: урна у входа, часто туалет, банкомат 7-Eleven, еда и пополнение Suica.' },
+  exchange: { label: 'Обмен валют', one: 'Обменник', color: '#2dd4bf', note: 'Лучший курс за наличные евро — Daikokuya и World Currency Shop, у Travelex и автоматов хуже. Берите паспорт. Снятие иен картой в банкомате 7-Eleven часто выгоднее любого обменника — выбирайте списание в иенах.' },
 };
+
+/** Order in the layers sheet and the "nearby" grid. */
+export const POI_ORDER: PoiKind[] = ['toilets', 'bins', 'smoking', 'konbini', 'exchange'];
 
 export const TYPES: Record<string, string> = {
   ramen: 'рамен', sushi: 'суши', izakaya: 'идзакая', yakitori: 'якитори', monja: 'монджа', chanko: 'тянко-набэ',

@@ -13,7 +13,7 @@ const STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
 const FONT = ['Noto Sans Regular'];
 const BG = '#0b0b0c';
 const NAME: ExpressionSpecification = ['coalesce', ['get', 'name:en'], ['get', 'name:latin'], ['get', 'name']];
-const POI_KINDS: PoiKind[] = ['konbini', 'bins', 'smoking', 'toilets'];
+const POI_KINDS: PoiKind[] = ['konbini', 'bins', 'smoking', 'toilets', 'exchange'];
 
 export interface MapEvents {
   place(id: number): void;
@@ -174,6 +174,7 @@ export class TripMap {
     };
     draw('toilets', text('WC', 17));
     draw('konbini', text('24', 17));
+    draw('exchange', text('¥', 22));
     draw('bins', (c) => {
       c.fillRect(15, 15, 18, 3);
       c.fillRect(21, 12, 6, 3);

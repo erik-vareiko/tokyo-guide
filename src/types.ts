@@ -41,7 +41,7 @@ export interface Home {
   routes?: [string, string, string][];
 }
 
-export type PoiKind = 'toilets' | 'bins' | 'smoking' | 'konbini';
+export type PoiKind = 'toilets' | 'bins' | 'smoking' | 'konbini' | 'exchange';
 
 /** [lng, lat, label, ...extra] as written by scripts/fetch_poi.py */
 export type PoiRow = [number, number, string, ...string[]];

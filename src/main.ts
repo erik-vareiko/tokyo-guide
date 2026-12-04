@@ -1,6 +1,6 @@
 import './style.css';
 import placesJson from './data/places.json';
-import { CATS, CLOSED, DAYS, DISHES, PAY_LABEL, PLAN, POI, PRICE_LABEL, RATE, SPLIT, TRIP_DAYS, TRIP_START, TYPES } from './content';
+import { CATS, CLOSED, DAYS, DISHES, PAY_LABEL, PLAN, POI, POI_ORDER, PRICE_LABEL, RATE, SPLIT, TRIP_DAYS, TRIP_START, TYPES } from './content';
 import { status, tokyoNow } from './hours';
 import { PHRASES, PICKS, type Phrase } from './phrases';
 import { forgetHome, loadHome } from './home';
@@ -206,6 +206,10 @@ function poiFacts(kind: PoiKind, row: PoiRow): string {
   }
   if (kind === 'bins') f.push(row[3] === 'r' ? 'бутылки и банки' : 'урна');
   if (kind === 'smoking' && row[3]) f.push(`в заведении (${row[3]})`);
+  if (kind === 'exchange') {
+    if (row[3]) f.push(`часы: ${row[3]}`);
+    if (row[4]) f.push(row[4]);
+  }
   return f.join(' · ');
 }
 function openPoi(kind: PoiKind, row: PoiRow, fly: boolean): void {
@@ -228,8 +232,8 @@ function openPoi(kind: PoiKind, row: PoiRow, fly: boolean): void {
 async function openNearby(): Promise<void> {
   const o = tm.origin();
   openSheet(`<div class="sk"><span>${o.gps ? 'Рядом с вами' : 'Рядом с центром карты — включите геопозицию для точности'}</span><button class="x" aria-label="Закрыть">×</button></div>
-    <div class="near-grid">${(['toilets', 'bins', 'smoking', 'konbini'] as PoiKind[]).map((k) => `<button data-near="${k}"><b><span class="dot" style="--c:${POI[k].color}"></span>${POI[k].one}</b><span id="nd-${k}">ищу…</span></button>`).join('')}</div>`);
-  for (const k of ['toilets', 'bins', 'smoking', 'konbini'] as PoiKind[]) {
+    <div class="near-grid">${POI_ORDER.map((k) => `<button data-near="${k}"><b><span class="dot" style="--c:${POI[k].color}"></span>${POI[k].one}</b><span id="nd-${k}">ищу…</span></button>`).join('')}</div>`);
+  for (const k of POI_ORDER) {
     try {
       const [n] = await tm.nearest(k, o.pos, 1);
       const el = document.getElementById(`nd-${k}`);
@@ -264,11 +268,11 @@ $('f-near').addEventListener('click', () => void openNearby());
 
 // ---------- layers ----------
 function syncLayerFab(): void {
-  $('f-layers').classList.toggle('on', (['toilets', 'bins', 'smoking', 'konbini'] as PoiKind[]).some((k) => tm.isPoiOn(k)));
+  $('f-layers').classList.toggle('on', POI_ORDER.some((k) => tm.isPoiOn(k)));
 }
 $('f-layers').addEventListener('click', () => {
   openSheet(`<div class="sk"><span>Слои карты</span><button class="x" aria-label="Закрыть">×</button></div>
-    ${(['toilets', 'bins', 'smoking', 'konbini'] as PoiKind[]).map((k) => `<label class="switch"><span class="dot" style="--c:${POI[k].color}"></span><span>${POI[k].label}<small>${esc(POI[k].note)}</small></span><input type="checkbox" data-layer="${k}" ${tm.isPoiOn(k) ? 'checked' : ''}></label>`).join('')}
+    ${POI_ORDER.map((k) => `<label class="switch"><span class="dot" style="--c:${POI[k].color}"></span><span>${POI[k].label}<small>${esc(POI[k].note)}</small></span><input type="checkbox" data-layer="${k}" ${tm.isPoiOn(k) ? 'checked' : ''}></label>`).join('')}
     <p class="muted">Значки появляются при приближении. Данные OpenStreetMap — неполные, но точек тысячи.</p>`, true);
 });
 
