@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b0c">
+<meta name="color-scheme" content="dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="robots" content="noindex">
+<title>Токио</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0b0c'/%3E%3Ccircle cx='16' cy='16' r='7' fill='%23ff5a47'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600&display=swap" rel="stylesheet">
+</head>
+<body>
+<div class="app">
+<main>
+  <section class="view on" id="v-map" aria-label="Карта">
+    <div id="map"></div>
+    <div class="mtop">
+      <div class="chips" id="mchips"></div>
+      <div class="routebar" id="routebar" hidden></div>
+    </div>
+    <div class="fabs">
+      <button class="fab" id="f-layers" aria-label="Слои"><svg viewBox="0 0 24 24"><path d="m12 4 9 5-9 5-9-5z"/><path d="m3 14 9 5 9-5"/></svg></button>
+      <button class="fab" id="f-home" aria-label="Дом" hidden><svg viewBox="0 0 24 24"><path d="M4 11.5 12 5l8 6.5V20H4z"/></svg></button>
+      <button class="fab" id="f-me" aria-label="Моё местоположение"><svg viewBox="0 0 24 24"><path d="m4 11 16-7-7 16-2-7z"/></svg></button>
+    </div>
+    <button class="nearby" id="f-near"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></svg>Рядом: туалет, урна, курилка</button>
+    <div class="sheet" id="sheet" role="dialog" aria-modal="false"><div class="grab" id="grab"></div><div id="sheet-body"></div></div>
+  </section>
+
+  <section class="view" id="v-places" aria-label="Места">
+    <div class="lhead">
+      <h1>Места</h1>
+      <input type="search" id="q" placeholder="Рамен, Pokémon, винтаж, Асакуса" aria-label="Поиск" enterkeyhint="search" autocomplete="off">
+      <div class="chips" id="lchips"></div>
+      <div class="lrow"><span id="count"></span><select id="sort" aria-label="Сортировка"></select></div>
+    </div>
+    <div id="list"></div>
+  </section>
+
+  <section class="view" id="v-plan" aria-label="План">
+    <div class="lhead"><h1>План</h1><div class="chips" id="days"></div></div>
+    <div class="pad" id="day"></div>
+  </section>
+
+  <section class="view" id="v-budget" aria-label="Бюджет">
+    <div class="lhead"><h1>Бюджет</h1></div>
+    <div class="pad">
+      <div class="figs" id="bfig"></div>
+      <div class="meter"><i id="bmeter"></i></div>
+      <form id="bform" class="block">
+        <label class="amt"><span>¥</span><input id="bamt" type="number" inputmode="numeric" min="1" placeholder="0" aria-label="Сумма в иенах"></label>
+        <div class="chips" id="bquick"></div>
+        <div class="chips" id="bcats"></div>
+        <input class="inp" id="bnote" type="text" placeholder="Что купили" aria-label="Описание" autocomplete="off">
+        <button class="btn primary wide" type="submit">Добавить трату</button>
+      </form>
+      <ul class="rows" id="blist"></ul>
+      <h2>Конвертер</h2>
+      <div class="conv"><label><span>¥</span><input id="cy" type="number" inputmode="decimal" value="1000" aria-label="Иены"></label><label><span>€</span><input id="ce" type="number" inputmode="decimal" aria-label="Евро"></label></div>
+      <p class="muted">Курс ЕЦБ на 3 декабря 2026: €1 = ¥173.6.</p>
+      <h2>Как разложить €550 на 8 дней</h2>
+      <div id="bbars"></div>
+      <p class="muted">Еда ≈ ¥4,500 в день: конбини на завтрак ¥600, рамен ¥1,200, идзакая ¥2,500. Дорогое, что съедает 10–20% бюджета: Диснейленд, сумо-шоу, лодка якатабунэ, картинг. Бесплатно: иллюминации, смотровые мэрии и Bunkyo, храмы.</p>
+      <h2>Мой бюджет</h2>
+      <div class="conv"><label><span>€</span><input id="btotal" type="number" min="50" step="10" aria-label="Бюджет в евро"></label><button class="btn" type="button" id="bclear">Очистить траты</button></div>
+      <p class="muted">У каждого свой бюджет. Траты хранятся только на этом телефоне.</p>
+    </div>
+  </section>
+
+  <section class="view" id="v-info" aria-label="Инфо">
+    <div class="lhead"><h1>Инфо</h1></div>
+    <div class="pad">
+      <div id="homebox"></div>
+      <h2>Декабрь в городе</h2>
+      <ul class="rows" id="events"></ul>
+      <h2>Закрыто в эти дни</h2>
+      <ul class="rows" id="closed"></ul>
+      <h2>Важно знать</h2>
+      <details class="acc"><summary>Последние поезда и такси</summary><ul>
+        <li>Сибуя → Осиагэ (Hanzomon): будни 0:07, сб–вс 23:40.</li>
+        <li>Сибуя → Асакуса (Ginza Line): 23:51.</li>
+        <li>Синдзюку → Камеидо и Киншичо (JR Sobu): около 0:00–0:10.</li>
+        <li>Такси ночью +20%. Через весь центр — ¥7,000–9,000 на машину до 4 человек. Приложения GO или Uber.</li>
+        <li>Опоздали — ночное караоке «free time» до 5:00 дешевле такси на человека.</li></ul></details>
+      <details class="acc"><summary>Suica на iPhone</summary><ul>
+        <li>Wallet → «+» → «Транспортная карта» → Suica, пополнение через Apple Pay. Включите «Экспресс-режим».</li>
+        <li>Если карта не пополняет Suica — наличными в автомате на станции или на кассе 7-Eleven.</li>
+        <li>Tokyo Subway Ticket (24 ч ¥1,000 / 48 ч ¥1,500 / 72 ч ¥2,000) — только Metro и Toei, не JR, Tobu и Keisei.</li></ul></details>
+      <details class="acc"><summary>Tax-free с 1 ноября 2026</summary><ul>
+        <li>Налог 10% больше не вычитают на кассе: платите полную цену, возврат — после вылета.</li>
+        <li>Минимум ¥5,000 без налога в одном магазине за день, нужен паспорт.</li>
+        <li>В аэропорту до регистрации отсканируйте паспорт в киоске tax-free.</li>
+        <li>Еду покупайте отдельным чеком: съеденная покупка может обнулить возврат по всему чеку.</li></ul></details>
+      <details class="acc"><summary>Деньги</summary><ul>
+        <li>Банкоматы 7-Eleven принимают иностранные карты; выбирайте списание в иенах.</li>
+        <li>Наличные нужны: сэнто, уличная еда, бары Голден-гай, храмы, монеты ¥100 для аркад и гачапона.</li>
+        <li>Чаевых нет. Отоси — обязательная закуска ¥300–700 в идзакае.</li></ul></details>
+      <details class="acc"><summary>Безопасность ночью</summary><ul>
+        <li>Не идите за зазывалами в Кабукичо, Роппонги, Догэндзаке — счета бывают от ¥100,000.</li>
+        <li>Не оставляйте стакан и не берите напитки у незнакомых.</li>
+        <li>Алкоголь с 20 лет, в клубах нужен оригинал паспорта. В Сибуе с 18:00 до 5:00 нельзя пить на улице.</li></ul></details>
+      <details class="acc"><summary>Мусор, курение, этикет</summary><ul>
+        <li>Урн на улицах почти нет: носите пакет, выбрасывайте у конбини или у автоматов (бутылки и банки).</li>
+        <li>Курить на улице в центре нельзя — только в курилках, они есть на карте в слоях.</li>
+        <li>В поездах не говорите по телефону, рюкзак — спереди.</li>
+        <li>Сэнто: сначала мыться сидя у душа, полотенце в воду не опускать.</li></ul></details>
+      <details class="acc" open><summary>Экстренные номера</summary><ul>
+        <li>Полиция — <a href="tel:110">110</a></li>
+        <li>Скорая и пожарные — <a href="tel:119">119</a></li>
+        <li>Англоязычная линия JNTO — <a href="tel:+81503816278">050-3816-2787</a></li></ul></details>
+      <p class="muted foot">Данные собраны 4 декабря 2026: Tabelog, Time Out Tokyo, GoTokyo, официальные сайты. Туалеты, урны, курилки и конбини — OpenStreetMap, они неполные. Карта © OpenFreeMap, © OpenStreetMap contributors.</p>
+    </div>
+  </section>
+</main>
+
+<nav class="tabs" aria-label="Разделы">
+  <button data-v="map" aria-current="page"><svg viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/></svg>Карта</button>
+  <button data-v="places"><svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>Места</button>
+  <button data-v="plan"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>План</button>
+  <button data-v="budget"><svg viewBox="0 0 24 24"><path d="m6 4 6 8 6-8M12 12v9M7 13h10M7 17h10"/></svg>Бюджет</button>
+  <button data-v="info"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>Инфо</button>
+</nav>
+</div>
+
+<div class="taxi" id="taxi" hidden role="dialog" aria-label="Адрес для таксиста">
+  <p>この住所までお願いします。</p>
+  <div class="ja" id="taxi-ja"></div>
+  <p id="taxi-en"></p>
+  <button class="btn" id="taxi-close">Закрыть</button>
+</div>
+<div class="toast" id="toast" role="status"></div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

@@ -1,0 +1,478 @@
+import './style.css';
+import placesJson from './data/places.json';
+import { CATS, CLOSED, DAYS, PLAN, POI, RATE, SPLIT, TRIP_DAYS, TRIP_START, TYPES } from './content';
+import { forgetHome, loadHome } from './home';
+import { TripMap } from './map';
+import type { Cat, Home, LatLng, Place, PoiKind, PoiRow } from './types';
+import { $, copy, dist, esc, gmapsDir, gmapsSearch, km, plural, store, toast, walkMin, yen } from './util';
+
+const places = placesJson as Place[];
+const byName = new Map(places.map((p) => [p.name, p]));
+const planIds = PLAN.map((d) => d[2].map((n) => byName.get(n)).filter((p): p is Place => !!p).map((p) => p.id));
+const typeOf = (p: Place) => TYPES[p.type] ?? p.type;
+
+let home: Home | null = null;
+const favs = new Set<number>(store.get<number[]>('tg-fav', []));
+const F = { cats: new Set<Cat>(), q: '', fav: false };
+let sel: number | null = null;
+let route: number | null = null;
+
+// ---------- trip day ----------
+const today = new Date();
+today.setHours(0, 0, 0, 0);
+const dayIdx = Math.round((today.getTime() - TRIP_START.getTime()) / 864e5);
+const inTrip = dayIdx >= 0 && dayIdx < TRIP_DAYS;
+const daysLeft = () => Math.min(TRIP_DAYS, Math.max(1, TRIP_DAYS - Math.max(0, dayIdx)));
+
+// ---------- map ----------
+const sheet = $('sheet');
+const sheetBody = $('sheet-body');
+const sheetPx = () => (sheet.classList.contains('on') && innerWidth < 900 ? sheet.offsetHeight : 0);
+
+const tm = new TripMap($('map'), places, {
+  place: (id) => openPlace(id, false),
+  poi: (kind, row) => openPoi(kind, row, false),
+  empty: () => closeSheet(),
+  located: (pos, denied) => {
+    $('f-me').classList.remove('wait');
+    $('f-me').classList.toggle('on', !!pos);
+    if (!pos && denied) toast('Нет доступа к геопозиции — разрешите его в настройках браузера');
+    if (pos) renderList();
+  },
+});
+
+// ---------- views ----------
+type View = 'map' | 'places' | 'plan' | 'budget' | 'info';
+function go(v: View): void {
+  document.querySelectorAll<HTMLElement>('.view').forEach((s) => s.classList.toggle('on', s.id === `v-${v}`));
+  document.querySelectorAll<HTMLElement>('.tabs [data-v]').forEach((b) => {
+    if (b.dataset.v === v) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
+  if (v === 'map') requestAnimationFrame(() => tm.map.resize());
+  if (v === 'places') renderList();
+}
+document.querySelector('.tabs')!.addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-v]');
+  if (b) go(b.dataset.v as View);
+});
+
+// ---------- filters ----------
+const match = (p: Place) =>
+  (!F.cats.size || F.cats.has(p.cat)) &&
+  (!F.fav || favs.has(p.id)) &&
+  (!F.q || F.q.split(/\s+/).every((w) => `${p.name} ${p.jp} ${p.area} ${p.desc} ${typeOf(p)} ${CATS[p.cat].label}`.toLowerCase().includes(w)));
+
+function catChips(): string {
+  return (Object.keys(CATS) as Cat[])
+    .map((c) => `<button class="chip" data-cat="${c}" aria-pressed="${F.cats.has(c)}" style="--c:${CATS[c].color}"><i></i>${esc(CATS[c].label)}</button>`)
+    .join('');
+}
+function syncFilters(): void {
+  const fav = `<button class="chip" data-fav aria-pressed="${F.fav}">★ Мои${favs.size ? ' ' + favs.size : ''}</button>`;
+  $('mchips').innerHTML = fav + catChips();
+  $('lchips').innerHTML = fav + catChips();
+  const filtered = F.cats.size || F.fav || F.q;
+  tm.setVisible(filtered ? places.filter(match).map((p) => p.id) : null);
+  renderList();
+}
+function onChip(e: Event): void {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('.chip');
+  if (!b) return;
+  if (b.dataset.cat) {
+    const c = b.dataset.cat as Cat;
+    if (F.cats.has(c)) F.cats.delete(c); else F.cats.add(c);
+  } else if ('fav' in b.dataset) F.fav = !F.fav;
+  syncFilters();
+}
+$('mchips').addEventListener('click', onChip);
+$('lchips').addEventListener('click', onChip);
+
+// ---------- sheet ----------
+function openSheet(html: string, full = false): void {
+  sheetBody.innerHTML = html;
+  sheet.classList.toggle('full', full);
+  sheet.scrollTop = 0;
+  sheet.classList.add('on');
+}
+function closeSheet(): void {
+  sheet.classList.remove('on', 'full');
+  if (sel !== null) {
+    sel = null;
+    tm.select(null, false);
+  }
+  tm.clearPoiSel();
+}
+sheet.addEventListener('click', (e) => {
+  const t = e.target as HTMLElement;
+  if (t.closest('.x')) closeSheet();
+  else if (t.closest('[data-more]')) sheet.classList.add('full');
+});
+$('grab').addEventListener('click', () => sheet.classList.toggle('full'));
+let touchY: number | null = null;
+sheet.addEventListener('touchstart', (e) => { touchY = sheet.scrollTop <= 0 ? e.touches[0].clientY : null; }, { passive: true });
+sheet.addEventListener('touchend', (e) => {
+  if (touchY === null) return;
+  const dy = e.changedTouches[0].clientY - touchY;
+  touchY = null;
+  if (dy < -40) sheet.classList.add('full');
+  else if (dy > 60) {
+    if (sheet.classList.contains('full')) sheet.classList.remove('full');
+    else closeSheet();
+  }
+}, { passive: true });
+
+// ---------- distance origin ----------
+function origin(): { pos: LatLng; label: string } | null {
+  if (tm.me) return { pos: tm.me, label: 'от вас' };
+  if (home) return { pos: home, label: 'от дома' };
+  return null;
+}
+const distTxt = (p: LatLng) => {
+  const o = origin();
+  return o ? `${dist(km(o.pos, p))} ${o.label}` : '';
+};
+
+// ---------- place sheet ----------
+const favBtn = (id: number) => `<button class="star" data-favid="${id}" aria-pressed="${favs.has(id)}" aria-label="В мои места">${favs.has(id) ? '★' : '☆'}</button>`;
+
+function openPlace(id: number, fly: boolean): void {
+  sel = id;
+  const p = places[id];
+  const d = distTxt(p);
+  openSheet(`
+    <div class="sk"><span class="dot" style="--c:${CATS[p.cat].color}"></span><span>${esc(typeOf(p))} · ${esc(p.area)}${d ? ' · ' + d : ''}</span><button class="x" aria-label="Закрыть">×</button></div>
+    <h3>${esc(p.name)}</h3>${p.jp ? `<div class="jp">${esc(p.jp)}</div>` : ''}
+    <dl class="facts">${p.price ? `<dt>Цена</dt><dd>${esc(p.price)}</dd>` : ''}${p.hours ? `<dt>Часы</dt><dd>${esc(p.hours)}</dd>` : ''}${p.dates ? `<dt>Даты</dt><dd>${esc(p.dates)}</dd>` : ''}</dl>
+    <p class="desc clamp">${esc(p.desc)}</p>
+    <button class="mbtn" data-more>Подробнее</button>
+    <div class="acts"><a class="btn primary grow" href="${gmapsDir(`${p.name}, ${p.addr}`)}" target="_blank" rel="noopener">Маршрут</a><a class="btn grow" href="${gmapsSearch(p.name, p.addr)}" target="_blank" rel="noopener">Google Maps</a>${favBtn(id)}</div>
+    <div class="more">${p.tip ? `<p class="tip">${esc(p.tip)}</p>` : ''}<div class="addr"><span>${esc(p.addr)}</span><button class="btn sm" data-copy="${esc(p.addr)}">Копировать</button></div>${p.url ? `<a class="btn sm" href="${esc(p.url)}" target="_blank" rel="noopener">Официальный сайт</a>` : ''}</div>`);
+  tm.select(id, fly, sheetPx());
+}
+
+function poiTitle(kind: PoiKind, row: PoiRow): string {
+  return row[2] || POI[kind].one;
+}
+function poiFacts(kind: PoiKind, row: PoiRow): string {
+  const f: string[] = [];
+  if (kind === 'toilets') {
+    const flags = row[3] ?? '';
+    if (flags.includes('w')) f.push('доступен на коляске');
+    if (flags.includes('f')) f.push('платный');
+    if (flags.includes('c')) f.push('для посетителей');
+    if (row[4]) f.push(`часы: ${row[4]}`);
+  }
+  if (kind === 'bins') f.push(row[3] === 'r' ? 'бутылки и банки' : 'урна');
+  if (kind === 'smoking' && row[3]) f.push(`в заведении (${row[3]})`);
+  return f.join(' · ');
+}
+function openPoi(kind: PoiKind, row: PoiRow, fly: boolean): void {
+  sel = null;
+  tm.select(null, false);
+  const p = { lng: row[0], lat: row[1] };
+  const d = distTxt(p);
+  const k = tm.me ? km(tm.me, p) : null;
+  const facts = poiFacts(kind, row);
+  openSheet(`
+    <div class="sk"><span class="dot" style="--c:${POI[kind].color}"></span><span>${esc(POI[kind].one)}${d ? ' · ' + d : ''}${k !== null ? ` · ~${walkMin(k)} мин пешком` : ''}</span><button class="x" aria-label="Закрыть">×</button></div>
+    <h3>${esc(poiTitle(kind, row))}</h3>
+    ${facts ? `<p class="desc">${esc(facts)}</p>` : ''}
+    <p class="desc" style="color:var(--mute)">${esc(POI[kind].note)}</p>
+    <div class="acts"><a class="btn primary grow" href="${gmapsDir(`${p.lat},${p.lng}`, 'walking')}" target="_blank" rel="noopener">Маршрут пешком</a></div>`);
+  if (fly) void tm.focusPoi(kind, row, sheetPx());
+}
+
+// ---------- nearby ----------
+async function openNearby(): Promise<void> {
+  const o = tm.origin();
+  openSheet(`<div class="sk"><span>${o.gps ? 'Рядом с вами' : 'Рядом с центром карты — включите геопозицию для точности'}</span><button class="x" aria-label="Закрыть">×</button></div>
+    <div class="near-grid">${(['toilets', 'bins', 'smoking', 'konbini'] as PoiKind[]).map((k) => `<button data-near="${k}"><b><span class="dot" style="--c:${POI[k].color}"></span>${POI[k].one}</b><span id="nd-${k}">ищу…</span></button>`).join('')}</div>`);
+  for (const k of ['toilets', 'bins', 'smoking', 'konbini'] as PoiKind[]) {
+    try {
+      const [n] = await tm.nearest(k, o.pos, 1);
+      const el = document.getElementById(`nd-${k}`);
+      if (el) el.textContent = n ? `${dist(n.d)} · ~${walkMin(n.d)} мин` : 'нет данных';
+    } catch {
+      const el = document.getElementById(`nd-${k}`);
+      if (el) el.textContent = 'не загрузилось';
+    }
+  }
+}
+async function openNearList(kind: PoiKind): Promise<void> {
+  const o = tm.origin();
+  const list = await tm.nearest(kind, o.pos, 6);
+  await tm.togglePoi(kind, true);
+  syncLayerFab();
+  openSheet(`<div class="sk"><span class="dot" style="--c:${POI[kind].color}"></span><span>${POI[kind].label}: ближайшие ${o.gps ? 'к вам' : 'к центру карты'}</span><button class="x" aria-label="Закрыть">×</button></div>
+    <div class="nlist">${list.map((n, i) => `<button data-nk="${kind}" data-ni="${i}"><span>${esc(poiTitle(kind, n.row))}<small>${esc(poiFacts(kind, n.row) || POI[kind].one)}</small></span><em>${dist(n.d)} · ${walkMin(n.d)} мин</em></button>`).join('')}</div>
+    <p class="muted">${esc(POI[kind].note)}</p>`);
+  nearCache = list.map((n) => n.row);
+}
+let nearCache: PoiRow[] = [];
+sheetBody.addEventListener('click', (e) => {
+  const t = e.target as HTMLElement;
+  const n = t.closest<HTMLElement>('[data-near]');
+  if (n) { void openNearList(n.dataset.near as PoiKind); return; }
+  const ni = t.closest<HTMLElement>('[data-ni]');
+  if (ni) { const kind = ni.dataset.nk as PoiKind; openPoi(kind, nearCache[+ni.dataset.ni!], true); return; }
+  const lt = t.closest<HTMLInputElement>('[data-layer]');
+  if (lt) { void tm.togglePoi(lt.dataset.layer as PoiKind, lt.checked).then(syncLayerFab); }
+});
+$('f-near').addEventListener('click', () => void openNearby());
+
+// ---------- layers ----------
+function syncLayerFab(): void {
+  $('f-layers').classList.toggle('on', (['toilets', 'bins', 'smoking', 'konbini'] as PoiKind[]).some((k) => tm.isPoiOn(k)));
+}
+$('f-layers').addEventListener('click', () => {
+  openSheet(`<div class="sk"><span>Слои карты</span><button class="x" aria-label="Закрыть">×</button></div>
+    ${(['toilets', 'bins', 'smoking', 'konbini'] as PoiKind[]).map((k) => `<label class="switch"><span class="dot" style="--c:${POI[k].color}"></span><span>${POI[k].label}<small>${esc(POI[k].note)}</small></span><input type="checkbox" data-layer="${k}" ${tm.isPoiOn(k) ? 'checked' : ''}></label>`).join('')}
+    <p class="muted">Значки появляются при приближении. Данные OpenStreetMap — неполные, но точек тысячи.</p>`, true);
+});
+
+// ---------- me / home ----------
+$('f-me').addEventListener('click', () => {
+  if (!tm.me) $('f-me').classList.add('wait');
+  tm.locate();
+});
+$('f-home').addEventListener('click', () => { if (home) tm.flyTo(home, 0, 15); });
+
+// ---------- shared clicks: favourite, copy ----------
+document.addEventListener('click', (e) => {
+  const t = e.target as HTMLElement;
+  const f = t.closest<HTMLElement>('[data-favid]');
+  if (f) {
+    const id = +f.dataset.favid!;
+    if (favs.has(id)) favs.delete(id); else favs.add(id);
+    store.set('tg-fav', [...favs]);
+    document.querySelectorAll<HTMLElement>(`[data-favid="${id}"]`).forEach((b) => {
+      b.setAttribute('aria-pressed', String(favs.has(id)));
+      b.textContent = favs.has(id) ? '★' : '☆';
+    });
+    syncFilters();
+    return;
+  }
+  const c = t.closest<HTMLElement>('[data-copy]');
+  if (c) void copy(c.dataset.copy!);
+});
+
+// ---------- places list ----------
+const open = new Set<number>();
+function showOnMap(id: number): void {
+  if (route !== null) endRoute();
+  go('map');
+  requestAnimationFrame(() => openPlace(id, true));
+}
+function rowHTML(p: Place): string {
+  const x = open.has(p.id);
+  const d = distTxt(p);
+  return `<article class="pc"><button class="pc-main" data-x="${p.id}" aria-expanded="${x}"><span class="dot" style="--c:${CATS[p.cat].color}"></span><span class="pc-t">${esc(p.name)}</span><span class="pc-k">${d ? dist(km(origin()!.pos, p)) : ''}</span><span class="pc-d">${esc(typeOf(p))} · ${esc(p.area)}${p.price ? ' · ' + esc(p.price) : ''}</span></button>
+    <div class="pc-more"${x ? '' : ' hidden'}><p class="desc">${esc(p.desc)}</p>${p.hours ? `<dl class="facts" style="margin-top:0"><dt>Часы</dt><dd>${esc(p.hours)}</dd>${p.dates ? `<dt>Даты</dt><dd>${esc(p.dates)}</dd>` : ''}</dl>` : ''}${p.tip ? `<p class="tip">${esc(p.tip)}</p>` : ''}
+    <div class="acts"><button class="btn sm light" data-show="${p.id}">На карте</button><a class="btn sm" href="${gmapsDir(`${p.name}, ${p.addr}`)}" target="_blank" rel="noopener">Маршрут</a><a class="btn sm" href="${gmapsSearch(p.name, p.addr)}" target="_blank" rel="noopener">Google Maps</a>${favBtn(p.id)}</div></div></article>`;
+}
+let sortTouched = false;
+function renderSortOptions(): void {
+  const s = $<HTMLSelectElement>('sort');
+  const cur = sortTouched ? s.value : '';
+  const opts: [string, string][] = [];
+  if (tm.me) opts.push(['me', 'Ближе ко мне']);
+  if (home) opts.push(['home', 'Ближе к дому']);
+  opts.push(['cat', 'По типу'], ['name', 'По названию']);
+  s.innerHTML = opts.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+  s.value = opts.some(([v]) => v === cur) ? cur : opts[0][0];
+}
+function renderList(): void {
+  renderSortOptions();
+  const r = places.filter(match);
+  $('count').textContent = `${r.length} ${plural(r.length, 'место', 'места', 'мест')}`;
+  const mode = $<HTMLSelectElement>('sort').value;
+  const from = mode === 'me' ? tm.me : mode === 'home' ? home : null;
+  if (from) r.sort((a, b) => km(from, a) - km(from, b));
+  else if (mode === 'cat') { const order = Object.keys(CATS); r.sort((a, b) => order.indexOf(a.cat) - order.indexOf(b.cat) || a.name.localeCompare(b.name)); }
+  else r.sort((a, b) => a.name.localeCompare(b.name));
+  $('list').innerHTML = r.length ? r.map(rowHTML).join('') : `<div class="empty">${F.fav && !favs.size ? 'Отмечайте места звёздочкой — они соберутся здесь.' : 'Ничего не нашлось. Снимите часть фильтров.'}</div>`;
+}
+$('q').addEventListener('input', (e) => { F.q = (e.target as HTMLInputElement).value.trim().toLowerCase(); syncFilters(); });
+$('sort').addEventListener('change', () => { sortTouched = true; renderList(); });
+$('list').addEventListener('click', (e) => {
+  const t = e.target as HTMLElement;
+  const x = t.closest<HTMLElement>('[data-x]');
+  if (x) {
+    const id = +x.dataset.x!;
+    if (open.has(id)) open.delete(id); else open.add(id);
+    x.setAttribute('aria-expanded', String(open.has(id)));
+    (x.nextElementSibling as HTMLElement).hidden = !open.has(id);
+    return;
+  }
+  const s = t.closest<HTMLElement>('[data-show]');
+  if (s) showOnMap(+s.dataset.show!);
+});
+
+// ---------- plan ----------
+let curDay = inTrip ? dayIdx : 0;
+function renderPlan(): void {
+  $('days').innerHTML = DAYS.map((d, i) => {
+    const [w, n] = d.split(' ');
+    return `<button class="dp${i === dayIdx ? ' today' : ''}" data-d="${i}" aria-pressed="${i === curDay}"><b>${n}</b><span>${w}</span></button>`;
+  }).join('');
+  const [title, text, , warn] = PLAN[curDay];
+  const ids = planIds[curDay];
+  $('day').innerHTML = `<p class="muted" style="margin:0 0 4px">${DAYS[curDay]} декабря${curDay === dayIdx ? ' · сегодня' : ''}</p>
+    <h2 style="margin-top:0">${esc(title)}</h2><p class="desc">${esc(text)}</p>
+    <button class="btn light wide" data-route="${curDay}">Маршрут дня на карте · ${ids.length}</button>
+    <ol class="stops">${ids.map((id, i) => { const p = places[id]; return `<li><span class="n" style="--c:${CATS[p.cat].color}">${i + 1}</span><button class="t" data-show="${id}">${esc(p.name)}<small>${esc(typeOf(p))} · ${esc(p.area)}${p.hours ? ' · ' + esc(p.hours) : ''}</small></button><a class="btn sm" href="${gmapsDir(`${p.name}, ${p.addr}`)}" target="_blank" rel="noopener">Путь</a></li>`; }).join('')}</ol>
+    <p class="note">${esc(warn)}</p>`;
+}
+$('days').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-d]');
+  if (!b) return;
+  curDay = +b.dataset.d!;
+  renderPlan();
+  $('v-plan').scrollTop = 0;
+});
+$('day').addEventListener('click', (e) => {
+  const t = e.target as HTMLElement;
+  const s = t.closest<HTMLElement>('[data-show]');
+  if (s) { showOnMap(+s.dataset.show!); return; }
+  const r = t.closest<HTMLElement>('[data-route]');
+  if (r) startRoute(+r.dataset.route!);
+});
+function startRoute(i: number): void {
+  route = i;
+  closeSheet();
+  go('map');
+  const rb = $('routebar');
+  rb.innerHTML = `<div><b>${esc(DAYS[i])} · ${esc(PLAN[i][0])}</b><span>Нажмите на номер — откроется карточка</span></div><button class="btn sm" id="rb-x">Все места</button>`;
+  rb.hidden = false;
+  $('mchips').hidden = true;
+  $('rb-x').addEventListener('click', endRoute);
+  requestAnimationFrame(() => tm.showRoute(planIds[i]));
+}
+function endRoute(): void {
+  route = null;
+  $('routebar').hidden = true;
+  $('mchips').hidden = false;
+  tm.showRoute(null);
+  closeSheet();
+}
+
+// ---------- budget ----------
+interface Expense { a: number; n: string; c: string; t: number }
+let exp = store.get<Expense[]>('tg-exp', []);
+let total = store.get<number>('tg-total', 550);
+let bcat = SPLIT[0][0];
+$<HTMLInputElement>('btotal').value = String(total);
+const maxSplit = Math.max(...SPLIT.map((s) => s[2]));
+$('bbars').innerHTML = SPLIT.map(([l, c, v]) => `<div class="brow" style="--c:${CATS[c].color}"><span>${esc(l)}</span><div class="t"><i style="width:${(v / maxSplit) * 100}%"></i></div><b>${yen(v)}</b></div>`).join('');
+$('bquick').innerHTML = [500, 1000, 3000, 5000].map((v) => `<button type="button" class="chip" data-add="${v}">+${yen(v)}</button>`).join('');
+function renderCats(): void {
+  $('bcats').innerHTML = SPLIT.map(([l, c]) => `<button type="button" class="chip" data-bc="${esc(l)}" aria-pressed="${l === bcat}" style="--c:${CATS[c].color}"><i></i>${esc(l)}</button>`).join('');
+}
+function renderBudget(): void {
+  const budget = total * RATE;
+  const spent = exp.reduce((s, e) => s + e.a, 0);
+  const left = budget - spent;
+  $('bfig').innerHTML = `<div><b>${yen(left)}</b>осталось · €${Math.round(left / RATE)}</div><div><b>${yen(Math.max(0, left) / daysLeft())}</b>в день · ${daysLeft()} дн.</div><div><b>${yen(spent)}</b>потрачено</div>`;
+  $('bmeter').style.width = `${Math.min(100, (spent / budget) * 100)}%`;
+  $('blist').innerHTML = exp.map((e, i) => `<li><span>${esc(e.n || e.c)}<small>${esc(new Date(e.t).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }))} · ${esc(e.c)}</small></span><b>${yen(e.a)}</b><button type="button" data-del="${i}" aria-label="Удалить">×</button></li>`).reverse().join('');
+}
+$('bquick').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-add]');
+  if (!b) return;
+  const i = $<HTMLInputElement>('bamt');
+  i.value = String((+i.value || 0) + +b.dataset.add!);
+});
+$('bcats').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-bc]');
+  if (b) { bcat = b.dataset.bc!; renderCats(); }
+});
+$('bform').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const amt = $<HTMLInputElement>('bamt');
+  const a = +amt.value;
+  if (!(a > 0)) { amt.focus(); return; }
+  exp.push({ a, n: $<HTMLInputElement>('bnote').value.trim(), c: bcat, t: Date.now() });
+  store.set('tg-exp', exp);
+  amt.value = '';
+  $<HTMLInputElement>('bnote').value = '';
+  amt.blur();
+  renderBudget();
+  toast(`Добавлено: ${yen(a)}`);
+});
+$('blist').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-del]');
+  if (!b) return;
+  exp.splice(+b.dataset.del!, 1);
+  store.set('tg-exp', exp);
+  renderBudget();
+});
+$('btotal').addEventListener('change', () => {
+  const v = +$<HTMLInputElement>('btotal').value;
+  if (v > 0) { total = v; store.set('tg-total', v); renderBudget(); }
+});
+let armed = false;
+$('bclear').addEventListener('click', (e) => {
+  const b = e.currentTarget as HTMLElement;
+  if (!armed) {
+    armed = true;
+    b.textContent = 'Точно?';
+    setTimeout(() => { armed = false; b.textContent = 'Очистить траты'; }, 3000);
+    return;
+  }
+  exp = [];
+  store.set('tg-exp', exp);
+  armed = false;
+  b.textContent = 'Очистить траты';
+  renderBudget();
+});
+const cy = $<HTMLInputElement>('cy');
+const ce = $<HTMLInputElement>('ce');
+cy.addEventListener('input', () => { ce.value = cy.value === '' ? '' : String(Math.round((+cy.value / RATE) * 100) / 100); });
+ce.addEventListener('input', () => { cy.value = ce.value === '' ? '' : String(Math.round(+ce.value * RATE)); });
+ce.value = String(Math.round((1000 / RATE) * 100) / 100);
+
+// ---------- info ----------
+function renderHome(): void {
+  $('f-home').hidden = !home;
+  tm.setHome(home);
+  if (!home) {
+    $('homebox').innerHTML = `<div class="card"><b>Дом не задан</b><p class="muted">Откройте личную ссылку-приглашение — появятся дом на карте, маршруты от дома и адрес для такси. Адрес хранится только на этом телефоне.</p></div>`;
+    return;
+  }
+  const s = home.station;
+  $('homebox').innerHTML = `${s ? `<div class="sign"><div class="k">${esc(s.k)}</div><div class="r">${esc(s.r)}</div><div class="ln"><span>${esc(s.prev)}</span><span>${esc(s.line)}</span><span>${esc(s.next)}</span></div></div>` : ''}
+    <div class="acts"><button class="btn primary grow" id="taxi-open">Адрес для таксиста</button><button class="btn" data-copy="${esc(home.addr)}">Копировать адрес</button></div>
+    ${home.routes?.length ? `<h2>Как добраться от дома</h2><ul class="rows">${home.routes.map(([a, b, c]) => `<li><b>${esc(a)}</b>${esc(b)}<div class="m">${esc(c)}</div></li>`).join('')}</ul>` : ''}
+    <button class="btn sm" id="home-forget" style="margin-top:14px">Забыть дом на этом телефоне</button>`;
+  $('taxi-ja').textContent = home.ja;
+  $('taxi-en').textContent = home.addr;
+}
+$('homebox').addEventListener('click', (e) => {
+  const t = e.target as HTMLElement;
+  if (t.closest('#taxi-open')) $('taxi').hidden = false;
+  if (t.closest('#home-forget')) { forgetHome(); home = null; renderHome(); renderList(); toast('Дом удалён с этого телефона'); }
+});
+$('taxi-close').addEventListener('click', () => { $('taxi').hidden = true; });
+$('events').innerHTML = places.filter((p) => p.cat === 'event').map((p) => `<li><b>${esc(p.name)}</b><span class="m">${esc(p.dates || 'весь декабрь')} · ${esc(p.hours)}</span><div class="desc" style="margin:4px 0 0">${esc(p.desc)}</div><div class="acts"><button class="btn sm light" data-show="${p.id}">На карте</button></div></li>`).join('');
+$('events').addEventListener('click', (e) => {
+  const s = (e.target as HTMLElement).closest<HTMLElement>('[data-show]');
+  if (s) showOnMap(+s.dataset.show!);
+});
+$('closed').innerHTML = CLOSED.map(([d, t]) => `<li><b>${esc(d)}</b><span class="m">${esc(t)}</span></li>`).join('');
+
+// ---------- boot ----------
+syncFilters();
+renderPlan();
+renderCats();
+renderBudget();
+function applyHome(): void {
+  void loadHome().then((h) => {
+    home = h;
+    renderHome();
+    renderList();
+  });
+}
+applyHome();
+// The invite link may be opened while the app is already on screen.
+addEventListener('hashchange', () => { if (location.hash.includes('h=')) applyHome(); });
