@@ -1,9 +1,11 @@
 import './style.css';
 import placesJson from './data/places.json';
-import { CATS, CLOSED, DAYS, PLAN, POI, RATE, SPLIT, TRIP_DAYS, TRIP_START, TYPES } from './content';
+import { CATS, CLOSED, DAYS, DISHES, PAY_LABEL, PLAN, POI, PRICE_LABEL, RATE, SPLIT, TRIP_DAYS, TRIP_START, TYPES } from './content';
+import { status, tokyoNow } from './hours';
+import { PHRASES, PICKS, type Phrase } from './phrases';
 import { forgetHome, loadHome } from './home';
 import { TripMap } from './map';
-import type { Cat, Home, LatLng, Place, PoiKind, PoiRow } from './types';
+import type { Cat, Dish, Home, LatLng, Place, PoiKind, PoiRow } from './types';
 import { $, copy, dist, esc, gmapsDir, gmapsSearch, km, plural, store, toast, walkMin, yen } from './util';
 
 const places = placesJson as Place[];
@@ -13,7 +15,7 @@ const typeOf = (p: Place) => TYPES[p.type] ?? p.type;
 
 let home: Home | null = null;
 const favs = new Set<number>(store.get<number[]>('tg-fav', []));
-const F = { cats: new Set<Cat>(), q: '', fav: false };
+const F = { cats: new Set<Cat>(), q: '', fav: false, open: false, dishes: new Set<Dish>(), price: 0, noCash: false };
 let sel: number | null = null;
 let route: number | null = null;
 
@@ -42,7 +44,7 @@ const tm = new TripMap($('map'), places, {
 });
 
 // ---------- views ----------
-type View = 'map' | 'places' | 'plan' | 'budget' | 'info';
+type View = 'map' | 'places' | 'plan' | 'phrases' | 'budget' | 'info';
 function go(v: View): void {
   document.querySelectorAll<HTMLElement>('.view').forEach((s) => s.classList.toggle('on', s.id === `v-${v}`));
   document.querySelectorAll<HTMLElement>('.tabs [data-v]').forEach((b) => {
@@ -58,8 +60,12 @@ document.querySelector('.tabs')!.addEventListener('click', (e) => {
 });
 
 // ---------- filters ----------
+let now = tokyoNow();
 const match = (p: Place) =>
-  (!F.cats.size || F.cats.has(p.cat)) &&
+  (F.dishes.size ? !!p.dishes?.some((d) => F.dishes.has(d)) : !F.cats.size || F.cats.has(p.cat)) &&
+  (!F.price || (!!p.pl && p.pl <= F.price)) &&
+  (!F.noCash || (!!p.pay && p.pay !== 'cash')) &&
+  (!F.open || status(p, now)?.open === true) &&
   (!F.fav || favs.has(p.id)) &&
   (!F.q || F.q.split(/\s+/).every((w) => `${p.name} ${p.jp} ${p.area} ${p.desc} ${typeOf(p)} ${CATS[p.cat].label}`.toLowerCase().includes(w)));
 
@@ -68,11 +74,23 @@ function catChips(): string {
     .map((c) => `<button class="chip" data-cat="${c}" aria-pressed="${F.cats.has(c)}" style="--c:${CATS[c].color}"><i></i>${esc(CATS[c].label)}</button>`)
     .join('');
 }
+function subChips(): string {
+  const chip = (attr: string, on: boolean, label: string) => `<button class="chip" ${attr} aria-pressed="${on}">${esc(label)}</button>`;
+  return (Object.keys(DISHES) as Dish[]).map((d) => chip(`data-dish="${d}"`, F.dishes.has(d), DISHES[d])).join('') +
+    '<span class="sep"></span>' + chip('data-price="1"', F.price === 1, 'до ¥1,500') + chip('data-price="2"', F.price === 2, 'до ¥3,000') +
+    chip('data-nocash', F.noCash, 'Можно без наличных');
+}
 function syncFilters(): void {
   const fav = `<button class="chip" data-fav aria-pressed="${F.fav}">★ Мои${favs.size ? ' ' + favs.size : ''}</button>`;
-  $('mchips').innerHTML = fav + catChips();
-  $('lchips').innerHTML = fav + catChips();
-  const filtered = F.cats.size || F.fav || F.q;
+  const open = `<button class="chip" data-open aria-pressed="${F.open}">Открыто сейчас</button>`;
+  $('mchips').innerHTML = fav + open + catChips();
+  $('lchips').innerHTML = fav + open + catChips();
+  const showSub = F.cats.has('food') || F.dishes.size > 0;
+  for (const id of ['msub', 'lsub']) {
+    $(id).hidden = !showSub;
+    if (showSub) $(id).innerHTML = subChips();
+  }
+  const filtered = F.cats.size || F.fav || F.q || F.open || F.dishes.size || F.price || F.noCash;
   tm.setVisible(filtered ? places.filter(match).map((p) => p.id) : null);
   renderList();
 }
@@ -83,10 +101,19 @@ function onChip(e: Event): void {
     const c = b.dataset.cat as Cat;
     if (F.cats.has(c)) F.cats.delete(c); else F.cats.add(c);
   } else if ('fav' in b.dataset) F.fav = !F.fav;
+  else if ('open' in b.dataset) F.open = !F.open;
+  else if (b.dataset.dish) {
+    const d = b.dataset.dish as Dish;
+    if (F.dishes.has(d)) F.dishes.delete(d); else F.dishes.add(d);
+  } else if (b.dataset.price) F.price = F.price === +b.dataset.price ? 0 : +b.dataset.price;
+  else if ('nocash' in b.dataset) F.noCash = !F.noCash;
+  if (!F.cats.has('food') && !F.dishes.size) { F.price = 0; F.noCash = false; }
   syncFilters();
 }
 $('mchips').addEventListener('click', onChip);
 $('lchips').addEventListener('click', onChip);
+$('msub').addEventListener('click', onChip);
+$('lsub').addEventListener('click', onChip);
 
 // ---------- sheet ----------
 function openSheet(html: string, full = false): void {
@@ -133,6 +160,20 @@ const distTxt = (p: LatLng) => {
   return o ? `${dist(km(o.pos, p))} ${o.label}` : '';
 };
 
+// ---------- open status ----------
+function stHTML(p: Place): string {
+  const st = status(p, now);
+  return st ? `<span class="st${st.soon ? ' soon' : st.open ? ' open' : ''}">${esc(st.text)}</span>` : '';
+}
+const stDD = (p: Place) => (status(p, now) ? `<dt>Сейчас</dt><dd>${stHTML(p)}</dd>` : '');
+const tagsHTML = (p: Place) => (p.dishes?.length || p.pl ? `<div class="tags">${(p.dishes ?? []).map((d) => `<span>${DISHES[d]}</span>`).join('')}${p.pl ? `<span>${PRICE_LABEL[p.pl]}</span>` : ''}</div>` : '');
+// Re-evaluate "open now" every minute.
+setInterval(() => {
+  now = tokyoNow();
+  if (F.open) syncFilters();
+  else if ($('v-places').classList.contains('on')) renderList();
+}, 60_000);
+
 // ---------- place sheet ----------
 const favBtn = (id: number) => `<button class="star" data-favid="${id}" aria-pressed="${favs.has(id)}" aria-label="В мои места">${favs.has(id) ? '★' : '☆'}</button>`;
 
@@ -143,8 +184,8 @@ function openPlace(id: number, fly: boolean): void {
   openSheet(`
     <div class="sk"><span class="dot" style="--c:${CATS[p.cat].color}"></span><span>${esc(typeOf(p))} · ${esc(p.area)}${d ? ' · ' + d : ''}</span><button class="x" aria-label="Закрыть">×</button></div>
     <h3>${esc(p.name)}</h3>${p.jp ? `<div class="jp">${esc(p.jp)}</div>` : ''}
-    <dl class="facts">${p.price ? `<dt>Цена</dt><dd>${esc(p.price)}</dd>` : ''}${p.hours ? `<dt>Часы</dt><dd>${esc(p.hours)}</dd>` : ''}${p.dates ? `<dt>Даты</dt><dd>${esc(p.dates)}</dd>` : ''}</dl>
-    <p class="desc clamp">${esc(p.desc)}</p>
+    <dl class="facts">${stDD(p)}${p.price ? `<dt>Цена</dt><dd>${esc(p.price)}</dd>` : ''}${p.hours ? `<dt>Часы</dt><dd>${esc(p.hours)}</dd>` : ''}${p.dates ? `<dt>Даты</dt><dd>${esc(p.dates)}</dd>` : ''}${p.pay ? `<dt>Оплата</dt><dd>${PAY_LABEL[p.pay]}</dd>` : ''}</dl>
+    ${tagsHTML(p)}<p class="desc clamp">${esc(p.desc)}</p>
     <button class="mbtn" data-more>Подробнее</button>
     <div class="acts"><a class="btn primary grow" href="${gmapsDir(`${p.name}, ${p.addr}`)}" target="_blank" rel="noopener">Маршрут</a><a class="btn grow" href="${gmapsSearch(p.name, p.addr)}" target="_blank" rel="noopener">Google Maps</a>${favBtn(id)}</div>
     <div class="more">${p.tip ? `<p class="tip">${esc(p.tip)}</p>` : ''}<div class="addr"><span>${esc(p.addr)}</span><button class="btn sm" data-copy="${esc(p.addr)}">Копировать</button></div>${p.url ? `<a class="btn sm" href="${esc(p.url)}" target="_blank" rel="noopener">Официальный сайт</a>` : ''}</div>`);
@@ -267,8 +308,8 @@ function showOnMap(id: number): void {
 function rowHTML(p: Place): string {
   const x = open.has(p.id);
   const d = distTxt(p);
-  return `<article class="pc"><button class="pc-main" data-x="${p.id}" aria-expanded="${x}"><span class="dot" style="--c:${CATS[p.cat].color}"></span><span class="pc-t">${esc(p.name)}</span><span class="pc-k">${d ? dist(km(origin()!.pos, p)) : ''}</span><span class="pc-d">${esc(typeOf(p))} · ${esc(p.area)}${p.price ? ' · ' + esc(p.price) : ''}</span></button>
-    <div class="pc-more"${x ? '' : ' hidden'}><p class="desc">${esc(p.desc)}</p>${p.hours ? `<dl class="facts" style="margin-top:0"><dt>Часы</dt><dd>${esc(p.hours)}</dd>${p.dates ? `<dt>Даты</dt><dd>${esc(p.dates)}</dd>` : ''}</dl>` : ''}${p.tip ? `<p class="tip">${esc(p.tip)}</p>` : ''}
+  return `<article class="pc"><button class="pc-main" data-x="${p.id}" aria-expanded="${x}"><span class="dot" style="--c:${CATS[p.cat].color}"></span><span class="pc-t">${esc(p.name)}</span><span class="pc-k">${d ? dist(km(origin()!.pos, p)) : ''}</span><span class="pc-d">${esc(typeOf(p))} · ${esc(p.area)}${p.price ? ' · ' + esc(p.price) : ''}</span>${p.oh ? `<span class="pc-s">${stHTML(p)}</span>` : ''}</button>
+    <div class="pc-more"${x ? '' : ' hidden'}>${tagsHTML(p)}<p class="desc">${esc(p.desc)}</p><dl class="facts" style="margin-top:0">${p.hours ? `<dt>Часы</dt><dd>${esc(p.hours)}</dd>` : ''}${p.dates ? `<dt>Даты</dt><dd>${esc(p.dates)}</dd>` : ''}${p.pay ? `<dt>Оплата</dt><dd>${PAY_LABEL[p.pay]}</dd>` : ''}</dl>${p.tip ? `<p class="tip">${esc(p.tip)}</p>` : ''}
     <div class="acts"><button class="btn sm light" data-show="${p.id}">На карте</button><a class="btn sm" href="${gmapsDir(`${p.name}, ${p.addr}`)}" target="_blank" rel="noopener">Маршрут</a><a class="btn sm" href="${gmapsSearch(p.name, p.addr)}" target="_blank" rel="noopener">Google Maps</a>${favBtn(p.id)}</div></div></article>`;
 }
 let sortTouched = false;
@@ -291,7 +332,7 @@ function renderList(): void {
   if (from) r.sort((a, b) => km(from, a) - km(from, b));
   else if (mode === 'cat') { const order = Object.keys(CATS); r.sort((a, b) => order.indexOf(a.cat) - order.indexOf(b.cat) || a.name.localeCompare(b.name)); }
   else r.sort((a, b) => a.name.localeCompare(b.name));
-  $('list').innerHTML = r.length ? r.map(rowHTML).join('') : `<div class="empty">${F.fav && !favs.size ? 'Отмечайте места звёздочкой — они соберутся здесь.' : 'Ничего не нашлось. Снимите часть фильтров.'}</div>`;
+  $('list').innerHTML = r.length ? r.map(rowHTML).join('') : `<div class="empty">${F.fav && !favs.size ? 'Отмечайте места звёздочкой — они соберутся здесь.' : F.open ? 'Сейчас ничего не открыто под эти фильтры. Снимите «Открыто сейчас» или часть фильтров.' : 'Ничего не нашлось. Снимите часть фильтров.'}</div>`;
 }
 $('q').addEventListener('input', (e) => { F.q = (e.target as HTMLInputElement).value.trim().toLowerCase(); syncFilters(); });
 $('sort').addEventListener('change', () => { sortTouched = true; renderList(); });
@@ -445,15 +486,42 @@ function renderHome(): void {
     <div class="acts"><button class="btn primary grow" id="taxi-open">Адрес для таксиста</button><button class="btn" data-copy="${esc(home.addr)}">Копировать адрес</button></div>
     ${home.routes?.length ? `<h2>Как добраться от дома</h2><ul class="rows">${home.routes.map(([a, b, c]) => `<li><b>${esc(a)}</b>${esc(b)}<div class="m">${esc(c)}</div></li>`).join('')}</ul>` : ''}
     <button class="btn sm" id="home-forget" style="margin-top:14px">Забыть дом на этом телефоне</button>`;
-  $('taxi-ja').textContent = home.ja;
-  $('taxi-en').textContent = home.addr;
 }
 $('homebox').addEventListener('click', (e) => {
   const t = e.target as HTMLElement;
-  if (t.closest('#taxi-open')) $('taxi').hidden = false;
+  if (t.closest('#taxi-open') && home) showBig(`<p>この住所までお願いします。</p><div class="ja">${esc(home.ja)}</div><p class="ro">${esc(home.addr)}</p>`);
   if (t.closest('#home-forget')) { forgetHome(); home = null; renderHome(); renderList(); toast('Дом удалён с этого телефона'); }
 });
-$('taxi-close').addEventListener('click', () => { $('taxi').hidden = true; });
+// ---------- show big (taxi, phrases) ----------
+function showBig(html: string): void {
+  $('show-body').innerHTML = html;
+  $('show').hidden = false;
+}
+$('show-close').addEventListener('click', () => { $('show').hidden = true; });
+
+// ---------- phrases ----------
+const fill = (s: string, v: string) => s.replace('{x}', v);
+const flat: Phrase[] = PHRASES.flatMap(([, list]) => list);
+$('phrases').innerHTML = PHRASES.map(([title, list]) => `<h2>${esc(title)}</h2><ul class="ph">${list.map((ph) => {
+  const i = flat.indexOf(ph);
+  const ex = ph.pick ? PICKS[ph.pick][0] : null;
+  return `<li><button data-ph="${i}"><b>${esc(ex ? fill(ph.ru, ex[0]) : ph.ru)}${ph.pick ? ' …' : ''}</b><span>${esc(ex ? fill(ph.ja, ex[1]) : ph.ja)}</span></button></li>`;
+}).join('')}</ul>`).join('');
+function showPhrase(i: number, pick = 0): void {
+  const ph = flat[i];
+  const opts = ph.pick ? PICKS[ph.pick] : null;
+  const v = opts?.[pick];
+  showBig(`<div class="ja">${esc(v ? fill(ph.ja, v[1]) : ph.ja)}</div><p class="ro">${esc(v ? fill(ph.ro, v[2]) : ph.ro)}</p><p class="ru">${esc(v ? fill(ph.ru, v[0]) : ph.ru)}</p>
+    ${opts ? `<div class="chips">${opts.map((o, k) => `<button class="chip" data-phi="${i}" data-pk="${k}" aria-pressed="${k === pick}">${esc(o[0])}</button>`).join('')}</div>` : ''}`);
+}
+$('phrases').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-ph]');
+  if (b) showPhrase(+b.dataset.ph!);
+});
+$('show-body').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-pk]');
+  if (b) showPhrase(+b.dataset.phi!, +b.dataset.pk!);
+});
 $('events').innerHTML = places.filter((p) => p.cat === 'event').map((p) => `<li><b>${esc(p.name)}</b><span class="m">${esc(p.dates || 'весь декабрь')} · ${esc(p.hours)}</span><div class="desc" style="margin:4px 0 0">${esc(p.desc)}</div><div class="acts"><button class="btn sm light" data-show="${p.id}">На карте</button></div></li>`).join('');
 $('events').addEventListener('click', (e) => {
   const s = (e.target as HTMLElement).closest<HTMLElement>('[data-show]');

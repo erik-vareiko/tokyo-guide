@@ -1,4 +1,4 @@
-import type { Cat, PoiKind } from './types';
+import type { Cat, Dish, PoiKind } from './types';
 
 export const RATE = 173.6; // ECB, 3 Dec 2026: €1 = ¥173.6
 export const TRIP_START = new Date(2026, 11, 4);
@@ -79,3 +79,12 @@ export const SPLIT: [string, Cat, number][] = [
   ['Транспорт', 'trip', 9000],
   ['Запас', 'event', 3500],
 ];
+
+export const DISHES: Record<Dish, string> = {
+  ramen: 'Рамен', tsukemen: 'Цукэмэн', sushi: 'Суши', seafood: 'Морепродукты', yakitori: 'Якитори', izakaya: 'Идзакая',
+  tonkatsu: 'Тонкацу', meat: 'Мясо', gyoza: 'Гёдза', unagi: 'Угорь', tempura: 'Темпура', monja: 'Монджа',
+  chanko: 'Тянко-набэ', street: 'Уличная еда', sweets: 'Сладости', coffee: 'Кофе и завтрак',
+};
+
+export const PAY_LABEL = { cash: 'Только наличные', card: 'Можно картой', ic: 'Suica / PayPay, без карт', nocash: 'Только безнал' } as const;
+export const PRICE_LABEL = { 1: 'до ¥1,500', 2: '¥1,500–3,000', 3: 'от ¥3,000' } as const;

@@ -21,6 +21,7 @@
     <div id="map"></div>
     <div class="mtop">
       <div class="chips" id="mchips"></div>
+      <div class="chips sub" id="msub" hidden></div>
       <div class="routebar" id="routebar" hidden></div>
     </div>
     <div class="fabs">
@@ -37,6 +38,7 @@
       <h1>Места</h1>
       <input type="search" id="q" placeholder="Рамен, Pokémon, винтаж, Асакуса" aria-label="Поиск" enterkeyhint="search" autocomplete="off">
       <div class="chips" id="lchips"></div>
+      <div class="chips sub" id="lsub" hidden></div>
       <div class="lrow"><span id="count"></span><select id="sort" aria-label="Сортировка"></select></div>
     </div>
     <div id="list"></div>
@@ -45,6 +47,11 @@
   <section class="view" id="v-plan" aria-label="План">
     <div class="lhead"><h1>План</h1><div class="chips" id="days"></div></div>
     <div class="pad" id="day"></div>
+  </section>
+
+  <section class="view" id="v-phrases" aria-label="Фразы">
+    <div class="lhead"><h1>Фразы</h1><p class="muted" style="margin:-4px 0 0">Нажмите на фразу — она откроется крупно, чтобы показать собеседнику.</p></div>
+    <div class="pad" id="phrases"></div>
   </section>
 
   <section class="view" id="v-budget" aria-label="Бюджет">
@@ -122,16 +129,15 @@
   <button data-v="map" aria-current="page"><svg viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/></svg>Карта</button>
   <button data-v="places"><svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>Места</button>
   <button data-v="plan"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>План</button>
+  <button data-v="phrases"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg>Фразы</button>
   <button data-v="budget"><svg viewBox="0 0 24 24"><path d="m6 4 6 8 6-8M12 12v9M7 13h10M7 17h10"/></svg>Бюджет</button>
   <button data-v="info"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>Инфо</button>
 </nav>
 </div>
 
-<div class="taxi" id="taxi" hidden role="dialog" aria-label="Адрес для таксиста">
-  <p>この住所までお願いします。</p>
-  <div class="ja" id="taxi-ja"></div>
-  <p id="taxi-en"></p>
-  <button class="btn" id="taxi-close">Закрыть</button>
+<div class="show" id="show" hidden role="dialog" aria-label="Показать собеседнику">
+  <div class="show-body" id="show-body"></div>
+  <button class="btn" id="show-close">Закрыть</button>
 </div>
 <div class="toast" id="toast" role="status"></div>
 <script type="module" src="/src/main.ts"></script>
