@@ -10,7 +10,8 @@
     "link": "node scripts/make-link.mjs"
   },
   "dependencies": {
-    "maplibre-gl": "^6.20.0"
+    "maplibre-gl": "^6.20.0",
+    "posthog-js": "^1.457.11"
   },
   "devDependencies": {
     "@types/geojson": "^7946.0.16",

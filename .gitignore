@@ -3,3 +3,4 @@ dist/
 .DS_Store
 # Private: home address for the invite link (npm run link)
 home.local.json
+.claude/

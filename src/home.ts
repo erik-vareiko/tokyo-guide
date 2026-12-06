@@ -3,18 +3,33 @@ import { store } from './util';
 
 const KEY = 'tg-home';
 
+let pending: string | null = null;
+
+/**
+ * Pull the invite token out of the address bar synchronously, before analytics or
+ * anything else can read the URL. Runs on import and again on `hashchange`.
+ */
+export function takeInvite(): boolean {
+  const m = location.hash.match(/[#&]h=([A-Za-z0-9_-]+)/);
+  if (!m) return false;
+  pending = m[1];
+  history.replaceState(null, '', location.pathname + location.search);
+  return true;
+}
+takeInvite();
+
 /**
  * The home address never ships with the site: it arrives once in the invite link
  * (`#h=<base64url(deflate-raw(json))>`, made by `npm run link`), is kept in this
- * browser's localStorage and is then removed from the address bar.
+ * browser's localStorage and is removed from the address bar right away.
  */
 export async function loadHome(): Promise<Home | null> {
-  const m = location.hash.match(/[#&]h=([A-Za-z0-9_-]+)/);
-  if (m) {
+  const token = pending;
+  pending = null;
+  if (token) {
     try {
-      const home = await decode(m[1]);
+      const home = await decode(token);
       store.set(KEY, home);
-      history.replaceState(null, '', location.pathname + location.search);
       return home;
     } catch (e) {
       console.warn('Invite link is damaged', e);

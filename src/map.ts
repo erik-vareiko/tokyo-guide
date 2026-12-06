@@ -278,7 +278,7 @@ export class TripMap {
     this.homeMarker = null;
     if (!home) return;
     const el = document.createElement('div');
-    el.className = 'home-pin';
+    el.className = 'home-pin ph-no-capture';
     el.innerHTML = '<svg viewBox="0 0 24 24"><path d="M4 11.5 12 5l8 6.5V20H4z"/></svg>';
     el.title = 'Дом';
     this.homeMarker = new maplibregl.Marker({ element: el }).setLngLat([home.lng, home.lat]).addTo(this.map);

@@ -3,7 +3,8 @@ import placesJson from './data/places.json';
 import { CATS, CLOSED, DAYS, DISHES, PAY_LABEL, PLAN, POI, POI_ORDER, PRICE_CHIPS, PRICE_LABEL, RATE, SPLIT, TRIP_DAYS, TRIP_START, TYPES } from './content';
 import { status, tokyoNow } from './hours';
 import { PHRASES, PICKS, type Phrase } from './phrases';
-import { forgetHome, loadHome } from './home';
+import { forgetHome, loadHome, takeInvite } from './home';
+import { analyticsAvailable, debounced, initAnalytics, isOptedOut, setOptOut, setProps, track, whenReady } from './analytics';
 import { TripMap } from './map';
 import type { Cat, Dish, Home, LatLng, Place, PoiKind, PoiRow } from './types';
 import { $, copy, dist, esc, gmapsDir, gmapsSearch, km, plural, store, toast, walkMin, yen } from './util';
@@ -27,18 +28,21 @@ const inTrip = dayIdx >= 0 && dayIdx < TRIP_DAYS;
 const daysLeft = () => Math.min(TRIP_DAYS, Math.max(1, TRIP_DAYS - Math.max(0, dayIdx)));
 
 // ---------- map ----------
+let locating = false;
 const sheet = $('sheet');
 const sheetBody = $('sheet-body');
 const sheetPx = () => (sheet.classList.contains('on') && innerWidth < 900 ? sheet.offsetHeight : 0);
 
 const tm = new TripMap($('map'), places, {
-  place: (id) => openPlace(id, false),
-  poi: (kind, row) => openPoi(kind, row, false),
+  place: (id) => openPlace(id, false, 'map'),
+  poi: (kind, row) => openPoi(kind, row, false, 'map'),
   empty: () => closeSheet(),
   located: (pos, denied) => {
     $('f-me').classList.remove('wait');
     $('f-me').classList.toggle('on', !!pos);
     if (!pos && denied) toast('Нет доступа к геопозиции — разрешите его в настройках браузера');
+    if (locating) { track('locate', { ok: !!pos, denied: !!denied }); locating = false; }
+    setProps({ gps: !!pos });
     if (pos) renderList();
   },
 });
@@ -56,7 +60,7 @@ function go(v: View): void {
 }
 document.querySelector('.tabs')!.addEventListener('click', (e) => {
   const b = (e.target as HTMLElement).closest<HTMLElement>('[data-v]');
-  if (b) go(b.dataset.v as View);
+  if (b) { go(b.dataset.v as View); track('view', { v: b.dataset.v }); }
 });
 
 // ---------- filters ----------
@@ -122,7 +126,7 @@ function openFilters(): void {
   filtersOpen = true;
   renderFilterSheet();
 }
-$('f-filter').addEventListener('click', openFilters);
+$('f-filter').addEventListener('click', () => { openFilters(); track('filter_open'); });
 function onChip(e: Event): void {
   const b = (e.target as HTMLElement).closest<HTMLElement>('.chip');
   if (!b) return;
@@ -137,10 +141,15 @@ function onChip(e: Event): void {
   } else if (b.dataset.price) F.price = F.price === +b.dataset.price ? 0 : +b.dataset.price;
   else if ('nocash' in b.dataset) F.noCash = !F.noCash;
   if (!F.cats.has('food') && !F.dishes.size) { F.price = 0; F.noCash = false; }
+  const d = b.dataset;
+  const [kind, value] = d.cat ? ['cat', d.cat] : d.dish ? ['dish', d.dish] : d.price ? ['price', d.price] : ['fav' in d ? 'fav' : 'open' in d ? 'open' : 'nocash', ''];
+  track('filter_change', { kind, value, on: b.getAttribute('aria-pressed') !== 'true', where: b.closest('.fsheet') ? 'map' : 'list' });
   syncFilters();
 }
 $('lchips').addEventListener('click', onChip);
 $('lsub').addEventListener('click', onChip);
+
+const filterState = () => ({ count: places.filter(match).length, cats: [...F.cats], dishes: [...F.dishes], price: F.price, open: F.open, fav: F.fav, no_cash: F.noCash });
 
 // ---------- sheet ----------
 function openSheet(html: string, full = false): void {
@@ -162,7 +171,7 @@ function closeSheet(): void {
 sheet.addEventListener('click', (e) => {
   const t = e.target as HTMLElement;
   if (t.closest('.x')) closeSheet();
-  else if (t.closest('[data-more]')) sheet.classList.add('full');
+  else if (t.closest('[data-more]')) { sheet.classList.add('full'); if (sel !== null) track('place_more', pinfo(sel)); }
 });
 $('grab').addEventListener('click', () => sheet.classList.toggle('full'));
 let touchY: number | null = null;
@@ -186,7 +195,7 @@ function origin(): { pos: LatLng; label: string } | null {
 }
 const distTxt = (p: LatLng) => {
   const o = origin();
-  return o ? `${dist(km(o.pos, p))} ${o.label}` : '';
+  return o ? `<span class="ph-mask">${dist(km(o.pos, p))} ${o.label}</span>` : '';
 };
 
 // ---------- open status ----------
@@ -206,8 +215,10 @@ setInterval(() => {
 // ---------- place sheet ----------
 const favBtn = (id: number) => `<button class="star" data-favid="${id}" aria-pressed="${favs.has(id)}" aria-label="В мои места">${favs.has(id) ? '★' : '☆'}</button>`;
 
-function openPlace(id: number, fly: boolean): void {
+const pinfo = (id: number) => ({ id, name: places[id].name, cat: places[id].cat });
+function openPlace(id: number, fly: boolean, from: string): void {
   sel = id;
+  track('place_open', { ...pinfo(id), from });
   const p = places[id];
   const d = distTxt(p);
   openSheet(`
@@ -216,8 +227,8 @@ function openPlace(id: number, fly: boolean): void {
     <dl class="facts">${stDD(p)}${p.price ? `<dt>Цена</dt><dd>${esc(p.price)}</dd>` : ''}${p.hours ? `<dt>Часы</dt><dd>${esc(p.hours)}</dd>` : ''}${p.dates ? `<dt>Даты</dt><dd>${esc(p.dates)}</dd>` : ''}${p.pay ? `<dt>Оплата</dt><dd>${PAY_LABEL[p.pay]}</dd>` : ''}</dl>
     ${tagsHTML(p)}<p class="desc clamp">${esc(p.desc)}</p>
     <button class="mbtn" data-more>Подробнее</button>
-    <div class="acts"><a class="btn primary grow" href="${gmapsDir(`${p.name}, ${p.addr}`)}" target="_blank" rel="noopener">Маршрут</a><a class="btn grow" href="${gmapsSearch(p.name, p.addr)}" target="_blank" rel="noopener">Google Maps</a>${favBtn(id)}</div>
-    <div class="more">${p.tip ? `<p class="tip">${esc(p.tip)}</p>` : ''}<div class="addr"><span>${esc(p.addr)}</span><button class="btn sm" data-copy="${esc(p.addr)}">Копировать</button></div>${p.url ? `<a class="btn sm" href="${esc(p.url)}" target="_blank" rel="noopener">Официальный сайт</a>` : ''}</div>`);
+    <div class="acts"><a class="btn primary grow" data-act="route" data-pid="${id}" href="${gmapsDir(`${p.name}, ${p.addr}`)}" target="_blank" rel="noopener">Маршрут</a><a class="btn grow" data-act="gmaps" data-pid="${id}" href="${gmapsSearch(p.name, p.addr)}" target="_blank" rel="noopener">Google Maps</a>${favBtn(id)}</div>
+    <div class="more">${p.tip ? `<p class="tip">${esc(p.tip)}</p>` : ''}<div class="addr"><span>${esc(p.addr)}</span><button class="btn sm" data-copy="${esc(p.addr)}" data-act="copy" data-pid="${id}">Копировать</button></div>${p.url ? `<a class="btn sm" data-act="site" data-pid="${id}" href="${esc(p.url)}" target="_blank" rel="noopener">Официальный сайт</a>` : ''}</div>`);
   tm.select(id, fly, sheetPx());
 }
 
@@ -241,7 +252,8 @@ function poiFacts(kind: PoiKind, row: PoiRow): string {
   }
   return f.join(' · ');
 }
-function openPoi(kind: PoiKind, row: PoiRow, fly: boolean): void {
+function openPoi(kind: PoiKind, row: PoiRow, fly: boolean, from: string): void {
+  track('poi_open', { kind, from });
   sel = null;
   tm.select(null, false);
   const p = { lng: row[0], lat: row[1] };
@@ -253,13 +265,14 @@ function openPoi(kind: PoiKind, row: PoiRow, fly: boolean): void {
     <h3>${esc(poiTitle(kind, row))}</h3>
     ${facts ? `<p class="desc">${esc(facts)}</p>` : ''}
     <p class="desc" style="color:var(--mute)">${esc(POI[kind].note)}</p>
-    <div class="acts"><a class="btn primary grow" href="${gmapsDir(`${p.lat},${p.lng}`, 'walking')}" target="_blank" rel="noopener">Маршрут пешком</a></div>`);
+    <div class="acts"><a class="btn primary grow" data-act="poi_route" data-kind="${kind}" href="${gmapsDir(`${p.lat},${p.lng}`, 'walking')}" target="_blank" rel="noopener">Маршрут пешком</a></div>`);
   if (fly) void tm.focusPoi(kind, row, sheetPx());
 }
 
 // ---------- nearby ----------
 async function openNearby(): Promise<void> {
   const o = tm.origin();
+  track('nearby_open', { gps: o.gps });
   openSheet(`<div class="sk"><span>${o.gps ? 'Рядом с вами' : 'Рядом с центром карты — включите геопозицию для точности'}</span><button class="x" aria-label="Закрыть">×</button></div>
     <div class="near-grid">${POI_ORDER.map((k) => `<button data-near="${k}"><b><span class="dot" style="--c:${POI[k].color}"></span>${POI[k].one}</b><span id="nd-${k}">ищу…</span></button>`).join('')}</div>`);
   for (const k of POI_ORDER) {
@@ -275,6 +288,7 @@ async function openNearby(): Promise<void> {
 }
 async function openNearList(kind: PoiKind): Promise<void> {
   const o = tm.origin();
+  track('nearby_kind', { kind, gps: o.gps });
   const list = await tm.nearest(kind, o.pos, 6);
   await tm.togglePoi(kind, true);
   syncLayerFab();
@@ -288,6 +302,7 @@ sheetBody.addEventListener('click', (e) => {
   const t = e.target as HTMLElement;
   if (t.closest('.fsheet')) {
     if (t.closest('[data-fdone]')) {
+      track('filter_apply', filterState());
       closeSheet();
       // Frame the results, ignoring far-away day trips unless they are all that is left.
       const r = places.filter(match);
@@ -296,6 +311,7 @@ sheetBody.addEventListener('click', (e) => {
     }
     else if (t.closest('[data-freset]')) {
       F.cats.clear(); F.dishes.clear(); F.fav = false; F.open = false; F.price = 0; F.noCash = false;
+      track('filter_reset');
       syncFilters();
     } else onChip(e);
     return;
@@ -303,9 +319,9 @@ sheetBody.addEventListener('click', (e) => {
   const n = t.closest<HTMLElement>('[data-near]');
   if (n) { void openNearList(n.dataset.near as PoiKind); return; }
   const ni = t.closest<HTMLElement>('[data-ni]');
-  if (ni) { const kind = ni.dataset.nk as PoiKind; openPoi(kind, nearCache[+ni.dataset.ni!], true); return; }
+  if (ni) { const kind = ni.dataset.nk as PoiKind; openPoi(kind, nearCache[+ni.dataset.ni!], true, 'nearby'); return; }
   const lt = t.closest<HTMLInputElement>('[data-layer]');
-  if (lt) { void tm.togglePoi(lt.dataset.layer as PoiKind, lt.checked).then(syncLayerFab); }
+  if (lt) { track('layer_toggle', { kind: lt.dataset.layer, on: lt.checked }); void tm.togglePoi(lt.dataset.layer as PoiKind, lt.checked).then(syncLayerFab); }
 });
 $('f-near').addEventListener('click', () => void openNearby());
 
@@ -314,6 +330,7 @@ function syncLayerFab(): void {
   $('f-layers').classList.toggle('on', POI_ORDER.some((k) => tm.isPoiOn(k)));
 }
 $('f-layers').addEventListener('click', () => {
+  track('layers_open');
   openSheet(`<div class="sk"><span>Слои карты</span><button class="x" aria-label="Закрыть">×</button></div>
     ${POI_ORDER.map((k) => `<label class="switch"><span class="dot" style="--c:${POI[k].color}"></span><span>${POI[k].label}<small>${esc(POI[k].note)}</small></span><input type="checkbox" data-layer="${k}" ${tm.isPoiOn(k) ? 'checked' : ''}></label>`).join('')}
     <p class="muted">Значки появляются при приближении. Данные OpenStreetMap — неполные, но точек тысячи.</p>`, true);
@@ -322,9 +339,10 @@ $('f-layers').addEventListener('click', () => {
 // ---------- me / home ----------
 $('f-me').addEventListener('click', () => {
   if (!tm.me) $('f-me').classList.add('wait');
+  locating = true;
   tm.locate();
 });
-$('f-home').addEventListener('click', () => { if (home) tm.flyTo(home, 0, 15); });
+$('f-home').addEventListener('click', () => { if (home) { tm.flyTo(home, 0, 15); track('home_fly'); } });
 
 // ---------- shared clicks: favourite, copy ----------
 document.addEventListener('click', (e) => {
@@ -333,6 +351,8 @@ document.addEventListener('click', (e) => {
   if (f) {
     const id = +f.dataset.favid!;
     if (favs.has(id)) favs.delete(id); else favs.add(id);
+    track('place_fav', { ...pinfo(id), on: favs.has(id) });
+    setProps({ favs: favs.size });
     store.set('tg-fav', [...favs]);
     document.querySelectorAll<HTMLElement>(`[data-favid="${id}"]`).forEach((b) => {
       b.setAttribute('aria-pressed', String(favs.has(id)));
@@ -341,23 +361,27 @@ document.addEventListener('click', (e) => {
     syncFilters();
     return;
   }
+  const a = t.closest<HTMLElement>('[data-act]');
+  if (a) track('place_action', { action: a.dataset.act, ...(a.dataset.pid ? pinfo(+a.dataset.pid) : { kind: a.dataset.kind }), view: document.querySelector('.view.on')?.id });
   const c = t.closest<HTMLElement>('[data-copy]');
   if (c) void copy(c.dataset.copy!);
+  const tel = t.closest<HTMLAnchorElement>('a[href^="tel:"]');
+  if (tel) track('tel_click', { n: tel.getAttribute('href') });
 });
 
 // ---------- places list ----------
 const open = new Set<number>();
-function showOnMap(id: number): void {
+function showOnMap(id: number, from: string): void {
   if (route !== null) endRoute();
   go('map');
-  requestAnimationFrame(() => openPlace(id, true));
+  requestAnimationFrame(() => openPlace(id, true, from));
 }
 function rowHTML(p: Place): string {
   const x = open.has(p.id);
   const d = distTxt(p);
-  return `<article class="pc"><button class="pc-main" data-x="${p.id}" aria-expanded="${x}"><span class="dot" style="--c:${CATS[p.cat].color}"></span><span class="pc-t">${esc(p.name)}</span><span class="pc-k">${d ? dist(km(origin()!.pos, p)) : ''}</span><span class="pc-d">${esc(typeOf(p))} · ${esc(p.area)}${p.price ? ' · ' + esc(p.price) : ''}</span>${p.oh ? `<span class="pc-s">${stHTML(p)}</span>` : ''}</button>
+  return `<article class="pc"><button class="pc-main" data-x="${p.id}" aria-expanded="${x}"><span class="dot" style="--c:${CATS[p.cat].color}"></span><span class="pc-t">${esc(p.name)}</span><span class="pc-k ph-mask">${d ? dist(km(origin()!.pos, p)) : ''}</span><span class="pc-d">${esc(typeOf(p))} · ${esc(p.area)}${p.price ? ' · ' + esc(p.price) : ''}</span>${p.oh ? `<span class="pc-s">${stHTML(p)}</span>` : ''}</button>
     <div class="pc-more"${x ? '' : ' hidden'}>${tagsHTML(p)}<p class="desc">${esc(p.desc)}</p><dl class="facts" style="margin-top:0">${p.hours ? `<dt>Часы</dt><dd>${esc(p.hours)}</dd>` : ''}${p.dates ? `<dt>Даты</dt><dd>${esc(p.dates)}</dd>` : ''}${p.pay ? `<dt>Оплата</dt><dd>${PAY_LABEL[p.pay]}</dd>` : ''}</dl>${p.tip ? `<p class="tip">${esc(p.tip)}</p>` : ''}
-    <div class="acts"><button class="btn sm light" data-show="${p.id}">На карте</button><a class="btn sm" href="${gmapsDir(`${p.name}, ${p.addr}`)}" target="_blank" rel="noopener">Маршрут</a><a class="btn sm" href="${gmapsSearch(p.name, p.addr)}" target="_blank" rel="noopener">Google Maps</a>${favBtn(p.id)}</div></div></article>`;
+    <div class="acts"><button class="btn sm light" data-show="${p.id}">На карте</button><a class="btn sm" data-act="route" data-pid="${p.id}" href="${gmapsDir(`${p.name}, ${p.addr}`)}" target="_blank" rel="noopener">Маршрут</a><a class="btn sm" data-act="gmaps" data-pid="${p.id}" href="${gmapsSearch(p.name, p.addr)}" target="_blank" rel="noopener">Google Maps</a>${favBtn(p.id)}</div></div></article>`;
 }
 let sortTouched = false;
 function renderSortOptions(): void {
@@ -381,20 +405,21 @@ function renderList(): void {
   else r.sort((a, b) => a.name.localeCompare(b.name));
   $('list').innerHTML = r.length ? r.map(rowHTML).join('') : `<div class="empty">${F.fav && !favs.size ? 'Отмечайте места звёздочкой — они соберутся здесь.' : F.open ? 'Сейчас ничего не открыто под эти фильтры. Снимите «Открыто сейчас» или часть фильтров.' : 'Ничего не нашлось. Снимите часть фильтров.'}</div>`;
 }
-$('q').addEventListener('input', (e) => { F.q = (e.target as HTMLInputElement).value.trim().toLowerCase(); syncFilters(); });
-$('sort').addEventListener('change', () => { sortTouched = true; renderList(); });
+const trackSearch = debounced(() => { if (F.q) track('search', { q: F.q, results: places.filter(match).length }); }, 1200);
+$('q').addEventListener('input', (e) => { F.q = (e.target as HTMLInputElement).value.trim().toLowerCase(); syncFilters(); trackSearch(); });
+$('sort').addEventListener('change', () => { sortTouched = true; renderList(); track('sort', { mode: $<HTMLSelectElement>('sort').value }); });
 $('list').addEventListener('click', (e) => {
   const t = e.target as HTMLElement;
   const x = t.closest<HTMLElement>('[data-x]');
   if (x) {
     const id = +x.dataset.x!;
-    if (open.has(id)) open.delete(id); else open.add(id);
+    if (open.has(id)) open.delete(id); else { open.add(id); track('place_open', { ...pinfo(id), from: 'list' }); }
     x.setAttribute('aria-expanded', String(open.has(id)));
     (x.nextElementSibling as HTMLElement).hidden = !open.has(id);
     return;
   }
   const s = t.closest<HTMLElement>('[data-show]');
-  if (s) showOnMap(+s.dataset.show!);
+  if (s) showOnMap(+s.dataset.show!, 'list');
 });
 
 // ---------- plan ----------
@@ -409,24 +434,26 @@ function renderPlan(): void {
   $('day').innerHTML = `<p class="muted" style="margin:0 0 4px">${DAYS[curDay]} декабря${curDay === dayIdx ? ' · сегодня' : ''}</p>
     <h2 style="margin-top:0">${esc(title)}</h2><p class="desc">${esc(text)}</p>
     <button class="btn light wide" data-route="${curDay}">Маршрут дня на карте · ${ids.length}</button>
-    <ol class="stops">${ids.map((id, i) => { const p = places[id]; return `<li><span class="n" style="--c:${CATS[p.cat].color}">${i + 1}</span><button class="t" data-show="${id}">${esc(p.name)}<small>${esc(typeOf(p))} · ${esc(p.area)}${p.hours ? ' · ' + esc(p.hours) : ''}</small></button><a class="btn sm" href="${gmapsDir(`${p.name}, ${p.addr}`)}" target="_blank" rel="noopener">Путь</a></li>`; }).join('')}</ol>
+    <ol class="stops">${ids.map((id, i) => { const p = places[id]; return `<li><span class="n" style="--c:${CATS[p.cat].color}">${i + 1}</span><button class="t" data-show="${id}">${esc(p.name)}<small>${esc(typeOf(p))} · ${esc(p.area)}${p.hours ? ' · ' + esc(p.hours) : ''}</small></button><a class="btn sm" data-act="route" data-pid="${id}" href="${gmapsDir(`${p.name}, ${p.addr}`)}" target="_blank" rel="noopener">Путь</a></li>`; }).join('')}</ol>
     <p class="note">${esc(warn)}</p>`;
 }
 $('days').addEventListener('click', (e) => {
   const b = (e.target as HTMLElement).closest<HTMLElement>('[data-d]');
   if (!b) return;
   curDay = +b.dataset.d!;
+  track('plan_day', { day: curDay });
   renderPlan();
   $('v-plan').scrollTop = 0;
 });
 $('day').addEventListener('click', (e) => {
   const t = e.target as HTMLElement;
   const s = t.closest<HTMLElement>('[data-show]');
-  if (s) { showOnMap(+s.dataset.show!); return; }
+  if (s) { showOnMap(+s.dataset.show!, 'plan'); return; }
   const r = t.closest<HTMLElement>('[data-route]');
   if (r) startRoute(+r.dataset.route!);
 });
 function startRoute(i: number): void {
+  track('route_start', { day: i });
   route = i;
   closeSheet();
   go('map');
@@ -438,6 +465,7 @@ function startRoute(i: number): void {
   requestAnimationFrame(() => tm.showRoute(planIds[i]));
 }
 function endRoute(): void {
+  if (route !== null) track('route_end', { day: route });
   route = null;
   $('routebar').hidden = true;
   $('f-filter').hidden = false;
@@ -473,7 +501,7 @@ $('bquick').addEventListener('click', (e) => {
 });
 $('bcats').addEventListener('click', (e) => {
   const b = (e.target as HTMLElement).closest<HTMLElement>('[data-bc]');
-  if (b) { bcat = b.dataset.bc!; renderCats(); }
+  if (b) { bcat = b.dataset.bc!; renderCats(); track('budget_cat', { cat: bcat }); }
 });
 $('bform').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -481,6 +509,7 @@ $('bform').addEventListener('submit', (e) => {
   const a = +amt.value;
   if (!(a > 0)) { amt.focus(); return; }
   exp.push({ a, n: $<HTMLInputElement>('bnote').value.trim(), c: bcat, t: Date.now() });
+  track('budget_add', { cat: bcat, amount: a, n: exp.length });
   store.set('tg-exp', exp);
   amt.value = '';
   $<HTMLInputElement>('bnote').value = '';
@@ -492,12 +521,13 @@ $('blist').addEventListener('click', (e) => {
   const b = (e.target as HTMLElement).closest<HTMLElement>('[data-del]');
   if (!b) return;
   exp.splice(+b.dataset.del!, 1);
+  track('budget_delete');
   store.set('tg-exp', exp);
   renderBudget();
 });
 $('btotal').addEventListener('change', () => {
   const v = +$<HTMLInputElement>('btotal').value;
-  if (v > 0) { total = v; store.set('tg-total', v); renderBudget(); }
+  if (v > 0) { total = v; store.set('tg-total', v); renderBudget(); track('budget_total', { eur: v }); }
 });
 let armed = false;
 $('bclear').addEventListener('click', (e) => {
@@ -508,6 +538,7 @@ $('bclear').addEventListener('click', (e) => {
     setTimeout(() => { armed = false; b.textContent = 'Очистить траты'; }, 3000);
     return;
   }
+  track('budget_clear', { n: exp.length });
   exp = [];
   store.set('tg-exp', exp);
   armed = false;
@@ -516,8 +547,11 @@ $('bclear').addEventListener('click', (e) => {
 });
 const cy = $<HTMLInputElement>('cy');
 const ce = $<HTMLInputElement>('ce');
-cy.addEventListener('input', () => { ce.value = cy.value === '' ? '' : String(Math.round((+cy.value / RATE) * 100) / 100); });
-ce.addEventListener('input', () => { cy.value = ce.value === '' ? '' : String(Math.round(+ce.value * RATE)); });
+const trackConv = debounced((dir: string) => track('converter', { dir }), 1500);
+cy.addEventListener('input', () => {
+  trackConv('jpy'); ce.value = cy.value === '' ? '' : String(Math.round((+cy.value / RATE) * 100) / 100); });
+ce.addEventListener('input', () => {
+  trackConv('eur'); cy.value = ce.value === '' ? '' : String(Math.round(+ce.value * RATE)); });
 ce.value = String(Math.round((1000 / RATE) * 100) / 100);
 
 // ---------- info ----------
@@ -536,11 +570,13 @@ function renderHome(): void {
 }
 $('homebox').addEventListener('click', (e) => {
   const t = e.target as HTMLElement;
-  if (t.closest('#taxi-open') && home) showBig(`<p>この住所までお願いします。</p><div class="ja">${esc(home.ja)}</div><p class="ro">${esc(home.addr)}</p>`);
-  if (t.closest('#home-forget')) { forgetHome(); home = null; renderHome(); renderList(); toast('Дом удалён с этого телефона'); }
+  if (t.closest('#taxi-open') && home) track('taxi_show');
+  if (t.closest('#taxi-open') && home) showBig(`<p>この住所までお願いします。</p><div class="ja">${esc(home.ja)}</div><p class="ro">${esc(home.addr)}</p>`, true);
+  if (t.closest('#home-forget')) { track('home_forget'); forgetHome(); home = null; renderHome(); renderList(); toast('Дом удалён с этого телефона'); }
 });
 // ---------- show big (taxi, phrases) ----------
-function showBig(html: string): void {
+function showBig(html: string, priv = false): void {
+  $('show').classList.toggle('ph-no-capture', priv);
   $('show-body').innerHTML = html;
   $('show').hidden = false;
 }
@@ -557,6 +593,7 @@ $('phrases').innerHTML = PHRASES.map(([title, list]) => `<h2>${esc(title)}</h2><
 }).join('')}</ul>`).join('');
 function showPhrase(i: number, pick = 0): void {
   const ph = flat[i];
+  track(pick ? 'phrase_pick' : 'phrase_show', { i, ru: ph.ru, pick });
   const opts = ph.pick ? PICKS[ph.pick] : null;
   const v = opts?.[pick];
   showBig(`<div class="roma">${esc(cap(v ? fill(ph.ro, v[2]) : ph.ro))}</div><p class="ru">${esc(v ? fill(ph.ru, v[0]) : ph.ru)}</p>
@@ -573,9 +610,24 @@ $('show-body').addEventListener('click', (e) => {
 $('events').innerHTML = places.filter((p) => p.cat === 'event').map((p) => `<li><b>${esc(p.name)}</b><span class="m">${esc(p.dates || 'весь декабрь')} · ${esc(p.hours)}</span><div class="desc" style="margin:4px 0 0">${esc(p.desc)}</div><div class="acts"><button class="btn sm light" data-show="${p.id}">На карте</button></div></li>`).join('');
 $('events').addEventListener('click', (e) => {
   const s = (e.target as HTMLElement).closest<HTMLElement>('[data-show]');
-  if (s) showOnMap(+s.dataset.show!);
+  if (s) showOnMap(+s.dataset.show!, 'events');
 });
 $('closed').innerHTML = CLOSED.map(([d, t]) => `<li><b>${esc(d)}</b><span class="m">${esc(t)}</span></li>`).join('');
+
+// ---------- analytics ----------
+const standalone = matchMedia('(display-mode: standalone)').matches || (navigator as Navigator & { standalone?: boolean }).standalone === true;
+initAnalytics({ standalone, trip_day: inTrip ? dayIdx + 1 : null, has_home: !!store.get('tg-home', null), favs: favs.size, expenses: exp.length, w: innerWidth });
+document.querySelector('#v-info')!.addEventListener('toggle', (e) => {
+  const d = e.target as HTMLDetailsElement;
+  if (d.open) track('info_open', { s: d.querySelector('summary')?.textContent });
+}, true);
+function renderStats(): void {
+  const box = $('statsbox');
+  box.innerHTML = `<label class="switch"><span>Анонимная статистика<small>Помогает понять, какие функции полезны. Без адреса дома и координат.</small></span><input type="checkbox" id="stats-on" ${isOptedOut() ? '' : 'checked'}></label>`;
+}
+$('statsbox').addEventListener('change', (e) => setOptOut(!(e.target as HTMLInputElement).checked));
+whenReady(renderStats);
+if (!analyticsAvailable()) $('statsbox').hidden = true;
 
 // ---------- boot ----------
 syncFilters();
@@ -585,10 +637,11 @@ renderBudget();
 function applyHome(): void {
   void loadHome().then((h) => {
     home = h;
+    setProps({ has_home: !!h });
     renderHome();
     renderList();
   });
 }
 applyHome();
 // The invite link may be opened while the app is already on screen.
-addEventListener('hashchange', () => { if (location.hash.includes('h=')) applyHome(); });
+addEventListener('hashchange', () => { if (takeInvite()) applyHome(); });
