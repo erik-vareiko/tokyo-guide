@@ -2,18 +2,46 @@ import * as maplibregl from 'maplibre-gl';
 import type { ExpressionSpecification, GeoJSONSource, MapGeoJSONFeature } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
-import { CATS, POI } from './content';
+import { CATS, GROUPS, type Group } from './content';
 import type { Home, LatLng, Place, PoiKind, PoiRow } from './types';
 import { km } from './util';
 
 // Vite pre-bundles MapLibre away from its worker file, so point at the emitted asset explicitly.
 maplibregl.setWorkerUrl(workerUrl);
 
-const STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
+export type Theme = 'light' | 'dark';
+
+/** Basemap colours per theme ("Shu & Sumi"): quiet land, clear water and stations, nothing louder than our pins. */
+const PAL = {
+  light: {
+    url: 'https://tiles.openfreemap.org/styles/positron',
+    land: '#EEEBE5', resid: '#ECE8E1', water: '#C9DCE6', park: '#D8E5CF', building: '#E4E0D8', buildingLine: '#D9D4CB',
+    path: '#F7F5F1', minor: '#FFFFFF', major: '#FFFFFF', majorCase: '#E3DFD7', motorway: '#FFFFFF', motorwayCase: '#D6D1C8',
+    rail: '#B0AAA0', label: '#6E6A63', waterLabel: '#3F6B82', road: '#8C867C', station: '#3F3C37', stationDot: '#5E5A53',
+    ink: '#1B1A18', halo: '#FAF8F4', ring: '#FFFFFF', glyph: '#FFFFFF', util: '#4A4844', utilGlyph: '#FFFFFF', acc: '#C8402B',
+  },
+  dark: {
+    url: 'https://tiles.openfreemap.org/styles/dark',
+    land: '#17181B', resid: '#18191C', water: '#0F2230', park: '#16231A', building: '#1E1F23', buildingLine: '#26272C',
+    path: '#212226', minor: '#26272C', major: '#2A2B30', majorCase: '#2A2B30', motorway: '#3A3B42', motorwayCase: '#3A3B42',
+    rail: '#3E3E46', label: '#8C8881', waterLabel: '#6F93A8', road: '#8C8881', station: '#C9C5BE', stationDot: '#A6A29B',
+    ink: '#EEEBE6', halo: '#0F0F11', ring: '#0F0F11', glyph: '#111113', util: '#C9C5BE', utilGlyph: '#111113', acc: '#FF7A5C',
+  },
+} as const;
+
 const FONT = ['Noto Sans Regular'];
-const BG = '#0b0b0c';
 const NAME: ExpressionSpecification = ['coalesce', ['get', 'name:en'], ['get', 'name:latin'], ['get', 'name']];
+/** Draw order, densest first. */
 const POI_KINDS: PoiKind[] = ['konbini', 'bins', 'smoking', 'toilets', 'exchange'];
+
+/** Glyphs for utility icons, on a 24-unit grid; text glyphs are drawn as text. */
+export const POI_GLYPH: Record<PoiKind, { text?: string; path?: string }> = {
+  toilets: { text: 'WC' },
+  konbini: { text: '24' },
+  exchange: { text: '¥' },
+  bins: { path: 'M5 7h14M10 4h4M7 7l1 13h8l1-13' },
+  smoking: { path: 'M3 14h14v4H3zM20 14v4M18 10c0-2 2-2 2-4' },
+};
 
 export interface MapEvents {
   place(id: number): void;
@@ -36,12 +64,19 @@ export class TripMap {
   private readonly poiOn = new Set<PoiKind>();
   private homeMarker: maplibregl.Marker | null = null;
   private ready: Promise<void>;
+  private styled = false;
+  private theme: Theme;
+  // State re-applied whenever the basemap (and with it every layer) is swapped for the other theme.
   private routeIds: number[] | null = null;
+  private visibleIds: number[] | null = null;
+  private selId: number | null = null;
+  private poiSel: PoiRow | null = null;
 
-  constructor(el: HTMLElement, private readonly places: Place[], private readonly ev: MapEvents) {
+  constructor(el: HTMLElement, private readonly places: Place[], theme: Theme, private readonly ev: MapEvents) {
+    this.theme = theme;
     this.map = new maplibregl.Map({
       container: el,
-      style: STYLE_URL,
+      style: PAL[theme].url,
       center: [139.778, 35.699],
       zoom: 11.7,
       attributionControl: { compact: true },
@@ -62,7 +97,27 @@ export class TripMap {
       this.ev.located(this.me, false);
     });
     this.geo.on('error', (e) => this.ev.located(null, (e as { code?: number }).code === 1));
-    this.ready = new Promise((resolve) => this.map.once('load', () => { this.setup(); resolve(); }));
+    this.map.on('style.load', () => this.setup());
+    this.ready = new Promise((resolve) => this.map.once('load', () => resolve()));
+
+    const m = this.map;
+    m.on('click', (e) => this.onClick(e.point));
+    m.on('mousemove', (e) => {
+      const hit = m.queryRenderedFeatures(e.point, { layers: this.hitLayers() });
+      m.getCanvas().style.cursor = hit.length ? 'pointer' : '';
+    });
+  }
+
+  private hitLayers(): string[] {
+    return ['rt-num', 'pl', ...POI_KINDS.map((k) => `poi-${k}`)].filter((l) => this.map.getLayer(l));
+  }
+
+  /** Swap the basemap for the other theme; our layers are rebuilt on `style.load`. */
+  setTheme(theme: Theme): void {
+    if (theme === this.theme) return;
+    this.theme = theme;
+    this.styled = false;
+    this.map.setStyle(PAL[theme].url, { diff: false });
   }
 
   /** Ask for the position (first call) or re-centre on it. */
@@ -71,133 +126,157 @@ export class TripMap {
   }
 
   private setup(): void {
+    const P = PAL[this.theme];
     this.restyle();
     this.addIcons();
     const m = this.map;
 
     m.addSource('places', {
       type: 'geojson',
-      data: fc(this.places.filter((p) => p.lat).map((p) => pt(p.lng, p.lat, { id: p.id, cat: p.cat, name: p.name }))),
+      data: fc(this.places.filter((p) => p.lat).map((p) => pt(p.lng, p.lat, { id: p.id, g: CATS[p.cat].g, name: p.name }))),
     });
-    const catColor = ['match', ['get', 'cat'], ...Object.entries(CATS).flatMap(([k, v]) => [k, v.color]), '#999'] as unknown as ExpressionSpecification;
+    const groupColor = ['match', ['get', 'g'], ...Object.entries(GROUPS).flatMap(([k, v]) => [k, v[this.theme]]), '#888'] as unknown as ExpressionSpecification;
     m.addLayer({ id: 'pl-sel', type: 'circle', source: 'places', filter: ['==', ['get', 'id'], -1],
-      paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 9, 16, 15], 'circle-color': 'rgba(255,255,255,0.14)', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
-    m.addLayer({ id: 'pl', type: 'circle', source: 'places',
-      paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 3.5, 14, 6, 17, 9], 'circle-color': catColor, 'circle-stroke-color': BG, 'circle-stroke-width': 1.5 } });
+      paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 12, 15, 22], 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': P.acc, 'circle-stroke-width': 3 } });
+    m.addLayer({ id: 'pl', type: 'symbol', source: 'places',
+      layout: {
+        'icon-image': ['concat', 'g-', ['get', 'g']],
+        'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.42, 13, 0.7, 15, 1],
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+      } });
     m.addLayer({ id: 'pl-label', type: 'symbol', source: 'places', minzoom: 14.2,
-      layout: { 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': 12, 'text-anchor': 'top', 'text-offset': [0, 0.9], 'text-optional': true, 'text-max-width': 9 },
-      paint: { 'text-color': '#e4e4e8', 'text-halo-color': BG, 'text-halo-width': 1.6 } });
+      layout: { 'text-field': ['get', 'name'], 'text-font': FONT, 'text-size': 12, 'text-anchor': 'top', 'text-offset': [0, 1.3], 'text-optional': true, 'text-max-width': 9 },
+      paint: { 'text-color': P.ink, 'text-halo-color': P.halo, 'text-halo-width': 1.6 } });
 
     m.addSource('route', { type: 'geojson', data: fc() });
     m.addLayer({ id: 'rt-line', type: 'line', source: 'route', filter: ['==', ['geometry-type'], 'LineString'],
-      paint: { 'line-color': '#f2f2f5', 'line-width': 2, 'line-dasharray': [2, 2], 'line-opacity': 0.7 } });
+      paint: { 'line-color': P.ink, 'line-width': 2, 'line-dasharray': [2, 2], 'line-opacity': 0.6 } });
     m.addLayer({ id: 'rt-num', type: 'circle', source: 'route', filter: ['==', ['geometry-type'], 'Point'],
-      paint: { 'circle-radius': 12, 'circle-color': catColor, 'circle-stroke-color': BG, 'circle-stroke-width': 2 } });
+      paint: { 'circle-radius': 13, 'circle-color': groupColor, 'circle-stroke-color': P.ring, 'circle-stroke-width': 2 } });
     m.addLayer({ id: 'rt-num-t', type: 'symbol', source: 'route', filter: ['==', ['geometry-type'], 'Point'],
-      layout: { 'text-field': ['to-string', ['get', 'n']], 'text-font': FONT, 'text-size': 13, 'text-allow-overlap': true, 'text-ignore-placement': true },
-      paint: { 'text-color': '#0b0b0c' } });
+      layout: { 'text-field': ['to-string', ['get', 'n']], 'text-font': ['Noto Sans Bold'], 'text-size': 13, 'text-allow-overlap': true, 'text-ignore-placement': true },
+      paint: { 'text-color': P.glyph } });
 
     m.addSource('poi-sel', { type: 'geojson', data: fc() });
     m.addLayer({ id: 'poi-sel', type: 'circle', source: 'poi-sel',
-      paint: { 'circle-radius': 17, 'circle-color': 'rgba(255,255,255,0.12)', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
+      paint: { 'circle-radius': 18, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': P.acc, 'circle-stroke-width': 3 } });
 
-    m.on('click', (e) => this.onClick(e.point));
-    const hoverable = ['pl', 'rt-num', ...POI_KINDS.map((k) => `poi-${k}`)];
-    m.on('mousemove', (e) => {
-      const hit = m.queryRenderedFeatures(e.point, { layers: hoverable.filter((l) => m.getLayer(l)) });
-      m.getCanvas().style.cursor = hit.length ? 'pointer' : '';
-    });
+    this.styled = true;
+    // Re-apply state (first load: all defaults).
+    this.applyVisible();
+    this.map.setFilter('pl-sel', ['==', ['get', 'id'], this.selId ?? -1]);
+    this.applyRoute(false);
+    if (this.poiSel) (m.getSource('poi-sel') as GeoJSONSource).setData(fc([pt(this.poiSel[0], this.poiSel[1])]));
+    for (const k of this.poiOn) void this.togglePoi(k, true);
   }
 
-  /** Quiet, high-contrast dark base: legible in daylight, nothing competes with our markers. */
   private restyle(): void {
     const m = this.map;
+    const P = PAL[this.theme];
     const set = (id: string, prop: string, v: unknown) => { if (m.getLayer(id)) m.setPaintProperty(id, prop as never, v as never); };
-    set('background', 'background-color', BG);
-    set('water', 'fill-color', '#122330');
-    set('waterway', 'line-color', '#122330');
-    set('landuse_residential', 'fill-color', '#111113');
-    set('landuse_park', 'fill-color', '#0f1712');
-    set('landcover_wood', 'fill-color', '#0f1712');
-    set('building', 'fill-color', '#19191c');
-    set('building', 'fill-outline-color', '#26262a');
-    set('highway_path', 'line-color', '#2a2a2f');
-    set('highway_minor', 'line-color', '#2e2e33');
-    set('highway_major_inner', 'line-color', '#3b3b42');
-    set('highway_major_casing', 'line-color', '#3b3b42');
-    set('highway_major_subtle', 'line-color', '#3b3b42');
-    set('highway_motorway_inner', 'line-color', '#4a4a52');
-    set('highway_motorway_casing', 'line-color', '#4a4a52');
-    set('highway_motorway_subtle', 'line-color', '#3b3b42');
-    for (const id of ['railway', 'railway_transit', 'railway_minor']) set(id, 'line-color', '#55555f');
-    for (const id of ['railway_dashline', 'railway_transit_dashline', 'railway_minor_dashline']) set(id, 'line-color', BG);
-    set('highway_name_other', 'text-color', '#82828a');
-    set('highway_name_other', 'text-halo-color', BG);
+    set('background', 'background-color', P.land);
+    set('water', 'fill-color', P.water);
+    set('waterway', 'line-color', P.water);
+    set('landuse_residential', 'fill-color', P.resid);
+    set('landuse_park', 'fill-color', P.park);
+    set('landcover_wood', 'fill-color', P.park);
+    set('park', 'fill-color', P.park);
+    set('building', 'fill-color', P.building);
+    set('building', 'fill-outline-color', P.buildingLine);
+    set('highway_path', 'line-color', P.path);
+    set('highway_minor', 'line-color', P.minor);
+    set('highway_major_inner', 'line-color', P.major);
+    set('highway_major_casing', 'line-color', P.majorCase);
+    set('highway_major_subtle', 'line-color', P.majorCase);
+    set('highway_motorway_inner', 'line-color', P.motorway);
+    set('highway_motorway_casing', 'line-color', P.motorwayCase);
+    set('highway_motorway_subtle', 'line-color', P.motorwayCase);
+    for (const id of ['railway', 'railway_transit', 'railway_minor', 'railway_service']) set(id, 'line-color', P.rail);
+    for (const id of ['railway_dashline', 'railway_transit_dashline', 'railway_minor_dashline', 'railway_service_dashline']) set(id, 'line-color', P.land);
     for (const l of m.getStyle().layers) {
-      if (l.id.startsWith('place_')) {
-        set(l.id, 'text-color', '#8e8e95');
-        set(l.id, 'text-halo-color', BG);
+      // Label ids differ between OpenFreeMap styles (place_* vs label_*, highway_name vs highway-name).
+      if (l.type === 'symbol' && /^(place_|label_|highway[-_]name|water(way)?_)/.test(l.id)) {
+        set(l.id, 'text-color', l.id.startsWith('highway') ? P.road : l.id.startsWith('water') ? P.waterLabel : P.label);
+        set(l.id, 'text-halo-color', P.halo);
       }
       if (l.id === 'ne2_shaded') m.setLayoutProperty(l.id, 'visibility', 'none');
     }
     // Stations are how Tokyo is navigated: show them clearly.
     const station: maplibregl.FilterSpecification = ['==', ['get', 'class'], 'railway'];
     m.addLayer({ id: 'st-dot', type: 'circle', source: 'openmaptiles', 'source-layer': 'poi', minzoom: 13, filter: station,
-      paint: { 'circle-radius': 3, 'circle-color': '#d7d7dc', 'circle-stroke-color': BG, 'circle-stroke-width': 1.5 } });
+      paint: { 'circle-radius': 3.5, 'circle-color': P.stationDot, 'circle-stroke-color': P.halo, 'circle-stroke-width': 1.5 } });
     m.addLayer({ id: 'st-label', type: 'symbol', source: 'openmaptiles', 'source-layer': 'poi', minzoom: 12.5, filter: station,
       layout: { 'text-field': NAME, 'text-font': FONT, 'text-size': ['interpolate', ['linear'], ['zoom'], 12.5, 11, 16, 13], 'text-anchor': 'top', 'text-offset': [0, 0.6], 'text-optional': true },
-      paint: { 'text-color': '#b9b9c0', 'text-halo-color': BG, 'text-halo-width': 1.5 } });
+      paint: { 'text-color': P.station, 'text-halo-color': P.halo, 'text-halo-width': 1.5 } });
   }
 
+  /** Pins and utility icons are drawn once per theme at 2× for sharp edges. */
   private addIcons(): void {
-    const draw = (kind: PoiKind, glyph: (c: CanvasRenderingContext2D) => void) => {
-      const s = 48;
+    const P = PAL[this.theme];
+    const ratio = 2;
+    const canvas = (px: number) => {
       const cv = document.createElement('canvas');
-      cv.width = cv.height = s;
+      cv.width = cv.height = px * ratio;
       const c = cv.getContext('2d')!;
-      c.fillStyle = POI[kind].color;
-      c.beginPath();
-      c.roundRect(4, 4, s - 8, s - 8, 12);
-      c.fill();
-      c.lineWidth = 3;
-      c.strokeStyle = BG;
-      c.stroke();
-      c.fillStyle = c.strokeStyle = '#0b0b0c';
-      glyph(c);
-      this.map.addImage(`ic-${kind}`, c.getImageData(0, 0, s, s), { pixelRatio: 2 });
+      c.scale(ratio, ratio);
+      return c;
     };
-    const text = (t: string, size: number) => (c: CanvasRenderingContext2D) => {
-      c.font = `700 ${size}px system-ui, sans-serif`;
-      c.textAlign = 'center';
-      c.textBaseline = 'middle';
-      c.fillText(t, 24, 25);
+    const glyph = (c: CanvasRenderingContext2D, d: string, size: number, at: number, width = 2) => {
+      c.save();
+      c.translate(at - size / 2, at - size / 2);
+      c.scale(size / 24, size / 24);
+      c.lineWidth = (width * 24) / size;
+      c.lineCap = 'round';
+      c.lineJoin = 'round';
+      c.stroke(new Path2D(d));
+      c.restore();
     };
-    draw('toilets', text('WC', 17));
-    draw('konbini', text('24', 17));
-    draw('exchange', text('¥', 22));
-    draw('bins', (c) => {
-      c.fillRect(15, 15, 18, 3);
-      c.fillRect(21, 12, 6, 3);
+    // Category pins: 32 px circle, ring in the page colour, white/ink glyph.
+    for (const [g, v] of Object.entries(GROUPS) as [Group, (typeof GROUPS)[Group]][]) {
+      const s = 34;
+      const c = canvas(s);
       c.beginPath();
-      c.moveTo(17, 20); c.lineTo(31, 20); c.lineTo(29.5, 35); c.lineTo(18.5, 35); c.closePath();
+      c.arc(s / 2, s / 2, s / 2 - 1, 0, Math.PI * 2);
+      c.fillStyle = P.ring;
       c.fill();
-    });
-    draw('smoking', (c) => {
-      c.fillRect(11, 25, 20, 6);
-      c.fillRect(33, 25, 4, 6);
-      c.lineWidth = 2.2;
       c.beginPath();
-      c.moveTo(33, 22); c.bezierCurveTo(33, 18, 37, 18, 37, 14);
-      c.stroke();
-    });
+      c.arc(s / 2, s / 2, s / 2 - 3, 0, Math.PI * 2);
+      c.fillStyle = v[this.theme];
+      c.fill();
+      c.strokeStyle = P.glyph;
+      glyph(c, v.glyph, 16, s / 2, 2.2);
+      this.map.addImage(`g-${g}`, c.getImageData(0, 0, s * ratio, s * ratio), { pixelRatio: ratio });
+    }
+    // Utility icons: neutral rounded squares, the icon carries the meaning.
+    for (const kind of POI_KINDS) {
+      const s = 26;
+      const c = canvas(s);
+      c.fillStyle = P.ring;
+      c.beginPath();
+      c.roundRect(0, 0, s, s, 9);
+      c.fill();
+      c.fillStyle = P.util;
+      c.beginPath();
+      c.roundRect(2, 2, s - 4, s - 4, 7);
+      c.fill();
+      const gl = POI_GLYPH[kind];
+      c.fillStyle = c.strokeStyle = P.utilGlyph;
+      if (gl.text) {
+        c.font = `700 ${gl.text.length > 1 ? 10 : 13}px Inter, system-ui, sans-serif`;
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.fillText(gl.text, s / 2, s / 2 + 0.5);
+      } else glyph(c, gl.path!, 15, s / 2, 2.2);
+      this.map.addImage(`ic-${kind}`, c.getImageData(0, 0, s * ratio, s * ratio), { pixelRatio: ratio });
+    }
   }
 
   private onClick(p: maplibregl.Point): void {
     const m = this.map;
-    const r = 14;
+    const r = 16;
     const box: [maplibregl.PointLike, maplibregl.PointLike] = [[p.x - r, p.y - r], [p.x + r, p.y + r]];
-    const layers = ['rt-num', 'pl', ...POI_KINDS.map((k) => `poi-${k}`)].filter((l) => m.getLayer(l));
-    const hits = m.queryRenderedFeatures(box, { layers });
+    const hits = m.queryRenderedFeatures(box, { layers: this.hitLayers() });
     if (!hits.length) { this.ev.empty(); return; }
     const d = (f: MapGeoJSONFeature) => {
       const [x, y] = (f.geometry as GeoJSON.Point).coordinates;
@@ -221,17 +300,24 @@ export class TripMap {
 
   // ---------- places ----------
   setVisible(ids: number[] | null): void {
-    void this.ready.then(() => {
-      const f: maplibregl.FilterSpecification | null = ids ? ['in', ['get', 'id'], ['literal', ids]] : null;
-      this.map.setFilter('pl', f);
-      this.map.setFilter('pl-label', f);
-    });
+    this.visibleIds = ids;
+    if (this.styled) this.applyVisible();
+  }
+
+  private applyVisible(): void {
+    const f: maplibregl.FilterSpecification | null = this.visibleIds ? ['in', ['get', 'id'], ['literal', this.visibleIds]] : null;
+    this.map.setFilter('pl', f);
+    this.map.setFilter('pl-label', f);
   }
 
   select(id: number | null, fly: boolean, sheetPx = 0): void {
+    this.selId = id;
+    this.poiSel = null;
     void this.ready.then(() => {
-      this.map.setFilter('pl-sel', ['==', ['get', 'id'], id ?? -1]);
-      this.clearPoiSel();
+      if (this.styled) {
+        this.map.setFilter('pl-sel', ['==', ['get', 'id'], id ?? -1]);
+        this.clearPoiSel();
+      }
       const p = id === null ? null : this.places[id];
       if (p && fly) this.flyTo(p, sheetPx);
     });
@@ -242,34 +328,36 @@ export class TripMap {
   }
 
   showRoute(ids: number[] | null, sheetPx = 0): void {
-    void this.ready.then(() => {
-      this.routeIds = ids;
-      const src = this.map.getSource('route') as GeoJSONSource;
-      if (!ids) {
-        src.setData(fc());
-        this.map.setPaintProperty('pl', 'circle-opacity', 1);
-        this.map.setPaintProperty('pl', 'circle-stroke-opacity', 1);
-        return;
-      }
-      const ps = ids.map((i) => this.places[i]);
-      src.setData(fc([
-        { type: 'Feature', geometry: { type: 'LineString', coordinates: ps.map((p) => [p.lng, p.lat]) }, properties: {} },
-        ...ps.map((p, i) => pt(p.lng, p.lat, { id: p.id, cat: p.cat, n: i + 1 })),
-      ]));
-      this.map.setPaintProperty('pl', 'circle-opacity', 0.18);
-      this.map.setPaintProperty('pl', 'circle-stroke-opacity', 0.18);
-      const b = new maplibregl.LngLatBounds();
-      ps.forEach((p) => b.extend([p.lng, p.lat]));
-      this.map.fitBounds(b, { padding: { top: 150, bottom: 110 + sheetPx, left: 50, right: 80 }, maxZoom: 16, duration: 700 });
-    });
+    this.routeIds = ids;
+    void this.ready.then(() => { if (this.styled) this.applyRoute(true, sheetPx); });
   }
 
-  /** Frame a set of places, leaving room for the bottom controls. */
+  private applyRoute(fit: boolean, sheetPx = 0): void {
+    const ids = this.routeIds;
+    const src = this.map.getSource('route') as GeoJSONSource;
+    if (!ids) {
+      src.setData(fc());
+      this.map.setPaintProperty('pl', 'icon-opacity', 1);
+      return;
+    }
+    const ps = ids.map((i) => this.places[i]);
+    src.setData(fc([
+      { type: 'Feature', geometry: { type: 'LineString', coordinates: ps.map((p) => [p.lng, p.lat]) }, properties: {} },
+      ...ps.map((p, i) => pt(p.lng, p.lat, { id: p.id, g: CATS[p.cat].g, n: i + 1 })),
+    ]));
+    this.map.setPaintProperty('pl', 'icon-opacity', 0.2);
+    if (!fit) return;
+    const b = new maplibregl.LngLatBounds();
+    ps.forEach((p) => b.extend([p.lng, p.lat]));
+    this.map.fitBounds(b, { padding: { top: 190, bottom: 110 + sheetPx, left: 50, right: 80 }, maxZoom: 16, duration: 700 });
+  }
+
+  /** Frame a set of places, leaving room for the top and bottom controls. */
   fitTo(points: LatLng[]): void {
     if (!points.length) return;
     const b = new maplibregl.LngLatBounds();
     points.forEach((p) => b.extend([p.lng, p.lat]));
-    this.map.fitBounds(b, { padding: { top: 60, bottom: 110, left: 40, right: 80 }, maxZoom: 15.5, duration: 700 });
+    this.map.fitBounds(b, { padding: { top: 150, bottom: 110, left: 40, right: 80 }, maxZoom: 15.5, duration: 700 });
   }
 
   // ---------- home ----------
@@ -299,20 +387,21 @@ export class TripMap {
   }
 
   async togglePoi(kind: PoiKind, on: boolean): Promise<void> {
+    if (on) this.poiOn.add(kind); else this.poiOn.delete(kind);
     await this.ready;
     const m = this.map;
     const id = `poi-${kind}`;
-    if (on) this.poiOn.add(kind); else this.poiOn.delete(kind);
     if (!m.getSource(id)) {
       if (!on) return;
       const rows = await this.rows(kind);
+      if (!this.styled || m.getSource(id)) return; // the style was swapped (or the toggle repeated) while loading
       m.addSource(id, { type: 'geojson', data: fc(rows.map((r) => pt(r[0], r[1], { row: JSON.stringify(r) }))) });
       // Smaller kinds above denser ones; all below our places.
       const before = POI_KINDS.slice(POI_KINDS.indexOf(kind) + 1).map((k) => `poi-${k}`).find((l) => m.getLayer(l)) ?? 'pl-sel';
       m.addLayer({ id, type: 'symbol', source: id, minzoom: kind === 'konbini' ? 14 : 12.5,
-        layout: { 'icon-image': `ic-${kind}`, 'icon-size': ['interpolate', ['linear'], ['zoom'], 12.5, 0.6, 16, 1], 'icon-allow-overlap': ['step', ['zoom'], false, 15.5, true], 'icon-padding': 1 } }, before);
+        layout: { 'icon-image': `ic-${kind}`, 'icon-size': ['interpolate', ['linear'], ['zoom'], 12.5, 0.65, 16, 1], 'icon-allow-overlap': ['step', ['zoom'], false, 15.5, true], 'icon-padding': 1 } }, before);
     }
-    m.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
+    m.setLayoutProperty(id, 'visibility', this.poiOn.has(kind) ? 'visible' : 'none');
   }
 
   async nearest(kind: PoiKind, from: LatLng, n = 5): Promise<{ row: PoiRow; d: number }[]> {
@@ -325,12 +414,15 @@ export class TripMap {
 
   async focusPoi(kind: PoiKind, row: PoiRow, sheetPx = 0): Promise<void> {
     await this.togglePoi(kind, true);
+    this.poiSel = row;
+    this.selId = null;
     (this.map.getSource('poi-sel') as GeoJSONSource).setData(fc([pt(row[0], row[1])]));
     this.map.setFilter('pl-sel', ['==', ['get', 'id'], -1]);
     this.flyTo({ lng: row[0], lat: row[1] }, sheetPx, 16.5);
   }
 
   clearPoiSel(): void {
+    this.poiSel = null;
     (this.map.getSource('poi-sel') as GeoJSONSource | undefined)?.setData(fc());
   }
 
