@@ -4,23 +4,36 @@ export const RATE = 173.6; // ECB, 3 Dec 2026: €1 = ¥173.6
 export const TRIP_START = new Date(2026, 11, 4);
 export const TRIP_DAYS = 8;
 
-export const CATS: Record<Cat, { label: string; color: string }> = {
-  food: { label: 'Еда', color: '#ff9f1c' },
-  shop: { label: 'Одежда', color: '#b18cff' },
-  anime: { label: 'Аниме и игры', color: '#ff5fa8' },
-  bars: { label: 'Бары', color: '#3db4f2' },
-  karaoke: { label: 'Караоке', color: '#4ade80' },
-  act: { label: 'Активности', color: '#d6a86c' },
-  event: { label: 'Декабрь', color: '#f5d04c' },
-  trip: { label: 'За город', color: '#94a3b8' },
+/** Six map groups (design system "Shu & Sumi"): each has a colour per theme and a glyph, so colour is never the only cue. */
+export type Group = 'food' | 'drinks' | 'see' | 'shop' | 'pop' | 'trip';
+export const GROUPS: Record<Group, { label: string; light: string; dark: string; glyph: string }> = {
+  food: { label: 'Еда', light: '#B86A00', dark: '#F2A23A', glyph: 'M4 11h16a8 8 0 0 1-16 0zM9 4v4M12 3v5M15 4v4' },
+  drinks: { label: 'Бары и караоке', light: '#6A4BD6', dark: '#A792FF', glyph: 'M6 4h12l-6 8zM12 12v7M8 20h8' },
+  see: { label: 'Что посмотреть', light: '#2160A8', dark: '#72A8F2', glyph: 'M3 6h18M5 10h14M7 6v14M17 6v14' },
+  shop: { label: 'Шопинг', light: '#B02E6C', dark: '#F27DB6', glyph: 'M5 8h14l-1 12H6zM9 8a3 3 0 0 1 6 0' },
+  pop: { label: 'Аниме и игры', light: '#0B7A6E', dark: '#4CC7B6', glyph: 'M7 8h10a4 4 0 0 1 4 4v1a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4v-1a4 4 0 0 1 4-4zM8 11v4M6 13h4M16 12h.01M18 14h.01' },
+  trip: { label: 'За город', light: '#5A6372', dark: '#AAB3C0', glyph: 'M3 19 9 9l4 6 3-4 5 8z' },
+};
+export const GROUP_ORDER: Group[] = ['food', 'drinks', 'see', 'shop', 'pop', 'trip'];
+
+export const CATS: Record<Cat, { label: string; g: Group }> = {
+  food: { label: 'Еда', g: 'food' },
+  shop: { label: 'Одежда', g: 'shop' },
+  anime: { label: 'Аниме и игры', g: 'pop' },
+  bars: { label: 'Бары', g: 'drinks' },
+  karaoke: { label: 'Караоке', g: 'drinks' },
+  act: { label: 'Активности', g: 'see' },
+  event: { label: 'Декабрь', g: 'see' },
+  trip: { label: 'За город', g: 'trip' },
 };
 
-export const POI: Record<PoiKind, { label: string; one: string; color: string; note: string }> = {
-  toilets: { label: 'Туалеты', one: 'Туалет', color: '#5b9cff', note: 'Общественные туалеты из OpenStreetMap. Ещё туалеты есть почти на каждой станции и во многих конбини.' },
-  bins: { label: 'Урны', one: 'Урна', color: '#3ccf9e', note: 'Урн на улицах Токио мало. Надёжнее всего — у конбини и рядом с автоматами с напитками (там бутылки и банки).' },
-  smoking: { label: 'Курилки', one: 'Курилка', color: '#c7c7cc', note: 'Курить на улице в центре Токио нельзя почти везде — только в отмеченных зонах. Штраф до ¥2,000.' },
-  konbini: { label: 'Конбини', one: 'Конбини', color: '#ffb020', note: 'Круглосуточные магазины: урна у входа, часто туалет, банкомат 7-Eleven, еда и пополнение Suica.' },
-  exchange: { label: 'Обмен валют', one: 'Обменник', color: '#2dd4bf', note: 'Лучший курс за наличные евро — Daikokuya и World Currency Shop, у Travelex и автоматов хуже. Берите паспорт. Снятие иен картой в банкомате 7-Eleven часто выгоднее любого обменника — выбирайте списание в иенах.' },
+/** Utility layers are neutral on the map: an icon, not a colour, tells them apart. */
+export const POI: Record<PoiKind, { label: string; one: string; note: string }> = {
+  toilets: { label: 'Туалеты', one: 'Туалет', note: 'Общественные туалеты из OpenStreetMap. Ещё туалеты есть почти на каждой станции и во многих конбини.' },
+  bins: { label: 'Урны', one: 'Урна', note: 'Урн на улицах Токио мало. Надёжнее всего — у конбини и рядом с автоматами с напитками (там бутылки и банки).' },
+  smoking: { label: 'Курилки', one: 'Курилка', note: 'Курить на улице в центре Токио нельзя почти везде — только в отмеченных зонах. Штраф до ¥2,000.' },
+  konbini: { label: 'Конбини', one: 'Конбини', note: 'Круглосуточные магазины: урна у входа, часто туалет, банкомат 7-Eleven, еда и пополнение Suica.' },
+  exchange: { label: 'Обмен валют', one: 'Обменник', note: 'Лучший курс за наличные евро — Daikokuya и World Currency Shop, у Travelex и автоматов хуже. Берите паспорт. Снятие иен картой в банкомате 7-Eleven часто выгоднее любого обменника — выбирайте списание в иенах.' },
 };
 
 /** Order in the layers sheet and the "nearby" grid. */
